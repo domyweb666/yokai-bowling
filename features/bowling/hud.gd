@@ -1,0 +1,390 @@
+class_name Hud
+extends CanvasLayer
+## 畫面上的分數、連鎖、燈籠、波數、妖力，以及暫停和結束畫面。
+## 只讀 ScoreKeeper，不改遊戲狀態；玩家按了什麼用訊號通知外面。
+
+signal restart_requested
+signal pause_changed(paused: bool)
+signal settings_changed
+
+const INK := Color(0.1, 0.05, 0.15)
+const PANEL := Color(0.14, 0.08, 0.24, 0.86)
+const EDGE := Color(0.62, 0.48, 0.86)
+const GOLD := Color(1.0, 0.82, 0.36)
+const RED := Color(0.86, 0.24, 0.18)
+const GAUGE_SIZE := Vector2(236, 30)
+const MARGIN := 36.0
+
+const HINT_AIM := "讓同一種妖怪撞在一起，就能封印\n拖曳瞄準，放開投球"
+const HINT_STEER := "球滾出去之後\n按住左右滑，球會跟著拐彎"
+## 投到第幾球之後不再顯示說明
+const HINT_THROWS := 3
+
+var _root: Control
+var _top: Control
+var _score: Label
+var _chain: Label
+var _chain_tween: Tween
+var _shown_chain := 0
+var _best: Label
+var _wave: Label
+var _lives: HBoxContainer
+var _lamps: Array[HudIcons.Lantern] = []
+var _gauge: Panel
+var _gauge_fill: Panel
+var _gauge_style: StyleBoxFlat
+var _banner: Label
+var _banner_tween: Tween
+var _hint_box: PanelContainer
+var _hint: Label
+var _throws := 0
+var _frenzy: Frenzy
+
+## 只在手機上自動暫停，電腦切視窗不停
+var pause_on_leave := OS.has_feature("mobile")
+
+var _pause_btn: Button
+var _pause_menu: Control
+var _sound_btn: Button
+var _haptic_btn: Button
+var _over: Control
+var _over_title: Label
+var _over_text: Label
+var _over_btn: Button
+
+
+# ---------- 小工具 ----------
+
+func _make_label(text: String, size: int, color := Color.WHITE) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", color)
+	l.add_theme_color_override("font_outline_color", INK)
+	l.add_theme_constant_override("outline_size", size / 5)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
+
+
+func _box(fill: Color, edge: Color, radius := 22, border := 4, pad := 0) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = fill
+	s.border_color = edge
+	s.set_border_width_all(border)
+	s.set_corner_radius_all(radius)
+	s.set_content_margin_all(pad)
+	return s
+
+
+func _style_button(b: Button, fill: Color, edge: Color, radius := 26) -> void:
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_stylebox_override("normal", _box(fill, edge, radius))
+	b.add_theme_stylebox_override("hover", _box(fill, edge, radius))
+	b.add_theme_stylebox_override("pressed", _box(fill.darkened(0.3), edge, radius))
+
+
+func _make_button(text: String, fill: Color, edge: Color, action: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(560, 124)
+	b.add_theme_font_size_override("font_size", 52)
+	_style_button(b, fill, edge)
+	b.pressed.connect(action)
+	return b
+
+
+## 蓋住整個畫面的深色底，中間一塊面板。回傳 [整層, 面板裡的直排容器]。
+func _make_overlay() -> Array:
+	var shade := ColorRect.new()
+	shade.color = Color(0.05, 0.02, 0.1, 0.66)
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.visible = false
+	_root.add_child(shade)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.add_child(center)
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _box(Color(PANEL, 0.96), EDGE, 40, 6, 64))
+	center.add_child(panel)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 30)
+	panel.add_child(col)
+	return [shade, col]
+
+
+# ---------- 建立畫面 ----------
+
+func _ready() -> void:
+	# 暫停時選單還要能按
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_root = Control.new()
+	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_root)
+	_top = Control.new()
+	_top.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_top)
+	_build_top()
+	_build_middle()
+	_build_pause()
+	_build_over()
+	_fit_safe_area()
+	get_viewport().size_changed.connect(_fit_safe_area)
+
+
+## 避開瀏海和動態島。
+func _fit_safe_area() -> void:
+	var top := 0.0
+	if OS.has_feature("mobile"):
+		var win := DisplayServer.window_get_size()
+		if win.y > 0:
+			top = DisplayServer.get_display_safe_area().position.y * _root.get_viewport_rect().size.y / float(win.y)
+	_top.offset_top = maxf(top + 12.0, 44.0)
+
+
+func _build_top() -> void:
+	_pause_btn = Button.new()
+	_pause_btn.position = Vector2(MARGIN, 0)
+	_pause_btn.size = Vector2(108, 108)
+	_style_button(_pause_btn, PANEL, EDGE)
+	_pause_btn.add_child(HudIcons.PauseBars.new())
+	_pause_btn.pressed.connect(func() -> void: set_paused(true))
+	_top.add_child(_pause_btn)
+
+	_wave = _make_label("第 1 波", 46)
+	_wave.position = Vector2(MARGIN + 128, 24)
+	_top.add_child(_wave)
+
+	_lives = HBoxContainer.new()
+	_lives.position = Vector2(MARGIN, 126)
+	_lives.add_theme_constant_override("separation", 16)
+	_lives.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_top.add_child(_lives)
+
+	_score = _make_label("0", 112)
+	_score.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	_score.offset_top = -16
+	_top.add_child(_score)
+
+	_chain = _make_label("", 88, GOLD)
+	_chain.add_theme_color_override("font_outline_color", Color(0.6, 0.12, 0.05))
+	_chain.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	_chain.offset_top = 118
+	_top.add_child(_chain)
+
+	var best_box := PanelContainer.new()
+	best_box.add_theme_stylebox_override("panel", _box(PANEL, EDGE, 22, 4, 16))
+	best_box.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	best_box.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	best_box.offset_right = -MARGIN
+	best_box.offset_left = -MARGIN
+	best_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_top.add_child(best_box)
+	_best = _make_label("最高分\n0", 36, Color(1, 0.92, 0.7))
+	_best.custom_minimum_size.x = 180
+	best_box.add_child(_best)
+
+	# 妖力槽：右邊最高分下面
+	_gauge = Panel.new()
+	_gauge.add_theme_stylebox_override("panel", _box(PANEL, EDGE, 15, 4))
+	_gauge.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_gauge.offset_left = -MARGIN - GAUGE_SIZE.x
+	_gauge.offset_right = -MARGIN
+	_gauge.offset_top = 202
+	_gauge.offset_bottom = 202 + GAUGE_SIZE.y
+	_gauge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_top.add_child(_gauge)
+	_gauge_fill = Panel.new()
+	_gauge_style = _box(Color(0.72, 0.4, 1.0), Color.TRANSPARENT, 10, 0)
+	_gauge_fill.add_theme_stylebox_override("panel", _gauge_style)
+	_gauge_fill.position = Vector2(5, 5)
+	_gauge_fill.size = Vector2(0, GAUGE_SIZE.y - 10)
+	_gauge_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_gauge.add_child(_gauge_fill)
+	var name_label := _make_label("妖力", 38)
+	name_label.position = Vector2(2, -50)
+	_gauge.add_child(name_label)
+
+
+func _build_middle() -> void:
+	# 大字和說明放在球道中段，不擋妖怪也不擋球
+	_banner = _make_label("", 120)
+	_banner.set_anchors_preset(Control.PRESET_HCENTER_WIDE)
+	_banner.anchor_top = 0.4
+	_banner.anchor_bottom = 0.4
+	_banner.modulate.a = 0.0
+	_root.add_child(_banner)
+
+	_hint_box = PanelContainer.new()
+	_hint_box.add_theme_stylebox_override("panel", _box(PANEL, EDGE, 26, 4, 26))
+	_hint_box.set_anchors_preset(Control.PRESET_CENTER)
+	_hint_box.anchor_top = 0.58
+	_hint_box.anchor_bottom = 0.58
+	_hint_box.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_hint_box.grow_vertical = Control.GROW_DIRECTION_BOTH
+	_hint_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_hint_box)
+	_hint = _make_label(HINT_AIM, 44)
+	_hint_box.add_child(_hint)
+
+
+func _build_pause() -> void:
+	var made := _make_overlay()
+	_pause_menu = made[0]
+	var col := made[1] as VBoxContainer
+	col.add_child(_make_label("暫停", 84))
+	col.add_child(_make_button("繼續", RED, GOLD, func() -> void: set_paused(false)))
+	_sound_btn = _make_button("", PANEL, EDGE, _toggle_sound)
+	col.add_child(_sound_btn)
+	_haptic_btn = _make_button("", PANEL, EDGE, _toggle_haptics)
+	col.add_child(_haptic_btn)
+	col.add_child(_make_button("重新開始", PANEL, EDGE, _restart))
+	_refresh_settings()
+
+
+func _build_over() -> void:
+	var made := _make_overlay()
+	_over = made[0]
+	var col := made[1] as VBoxContainer
+	_over_title = _make_label("", 84)
+	col.add_child(_over_title)
+	_over_text = _make_label("", 56)
+	_over_text.add_theme_constant_override("line_spacing", 14)
+	col.add_child(_over_text)
+	_over_btn = _make_button("再玩一次", RED, GOLD, _restart)
+	col.add_child(_over_btn)
+
+
+# ---------- 暫停與設定 ----------
+
+func set_paused(on: bool) -> void:
+	if _over.visible or on == _pause_menu.visible:
+		return
+	_pause_menu.visible = on
+	get_tree().paused = on
+	pause_changed.emit(on)
+
+
+func _restart() -> void:
+	get_tree().paused = false
+	restart_requested.emit()
+
+
+func _toggle_sound() -> void:
+	Settings.sound = not Settings.sound
+	_settings_edited()
+
+
+func _toggle_haptics() -> void:
+	Settings.haptics = not Settings.haptics
+	_settings_edited()
+	Settings.buzz(30)
+
+
+func _settings_edited() -> void:
+	Settings.save_file()
+	_refresh_settings()
+	settings_changed.emit()
+
+
+func _refresh_settings() -> void:
+	_sound_btn.text = "聲音：%s" % ("開" if Settings.sound else "關")
+	_haptic_btn.text = "震動：%s" % ("開" if Settings.haptics else "關")
+
+
+func _notification(what: int) -> void:
+	# 手機切到別的 app、來電、拉下通知中心時自動暫停
+	if (what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT) and pause_on_leave and _pause_menu != null:
+		set_paused(true)
+
+
+# ---------- 給 Main 呼叫 ----------
+
+func bind_frenzy(frenzy: Frenzy) -> void:
+	_frenzy = frenzy
+
+
+## 畫面中央閃一行大字（百鬼夜行、大將來襲、全部封印）。
+func flash(text: String, color := Color(0.6, 0.9, 1.0)) -> void:
+	_banner.text = text
+	_banner.add_theme_color_override("font_color", color)
+	if _banner_tween:
+		_banner_tween.kill()
+	_banner.modulate.a = 1.0
+	_banner_tween = _banner.create_tween()
+	_banner_tween.tween_interval(1.0)
+	_banner_tween.tween_property(_banner, "modulate:a", 0.0, 0.5)
+
+
+func _process(_delta: float) -> void:
+	if _frenzy == null or _gauge_fill == null:
+		return
+	var w := (GAUGE_SIZE.x - 10) * _frenzy.ratio()
+	_gauge_fill.visible = w > 1.0
+	_gauge_fill.size.x = w
+	_gauge_style.bg_color = Color(0.45, 0.9, 1.0) if _frenzy.active else Color(0.72, 0.4, 1.0)
+
+
+## 投出一球：前幾球依序換說明，之後收起來。
+func on_throw() -> void:
+	_throws += 1
+	_hint.text = HINT_STEER
+	_hint_box.visible = _throws < HINT_THROWS
+
+
+## 瞄準時把說明藏起來，才不會蓋住箭頭。
+func set_aiming(on: bool) -> void:
+	_hint_box.visible = not on and _throws < HINT_THROWS
+
+
+func set_wave(wave: int) -> void:
+	_wave.text = "第 %d 波" % wave
+
+
+static func comma(n: int) -> String:
+	var s := str(n)
+	var i := s.length() - 3
+	while i > 0:
+		s = s.insert(i, ",")
+		i -= 3
+	return s
+
+
+func refresh(sk: ScoreKeeper) -> void:
+	_score.text = comma(sk.score)
+	_best.text = "最高分\n%s" % comma(maxi(sk.best, sk.score))
+	_chain.text = "連鎖 x%d" % sk.chain if sk.chain >= 2 else ""
+	if sk.chain >= 2 and sk.chain != _shown_chain:
+		_pop_chain()
+	_shown_chain = sk.chain
+	while _lamps.size() < sk.cfg.lives:
+		var lamp := HudIcons.Lantern.new()
+		_lives.add_child(lamp)
+		_lamps.append(lamp)
+	for i in _lamps.size():
+		_lamps[i].lit = i < sk.lives
+
+
+func _pop_chain() -> void:
+	if _chain_tween:
+		_chain_tween.kill()
+	_chain.pivot_offset = _chain.size * 0.5
+	_chain.scale = Vector2.ONE * 1.45
+	_chain_tween = _chain.create_tween()
+	_chain_tween.tween_property(_chain, "scale", Vector2.ONE, 0.22).set_ease(Tween.EASE_OUT)
+
+
+func show_game_over(sk: ScoreKeeper) -> void:
+	_over_title.text = "新紀錄！" if sk.is_record else "遊戲結束"
+	_over_title.add_theme_color_override("font_color", GOLD if sk.is_record else Color.WHITE)
+	_over_text.text = "分數 %s\n最高連鎖 x%d\n最高分 %s" % [comma(sk.score), sk.best_chain, comma(sk.best)]
+	_hint_box.visible = false
+	_pause_btn.visible = false
+	_over.visible = true
+	# 剛結束時先不能按，免得手指還在滑就誤觸重開
+	_over_btn.disabled = true
+	await get_tree().create_timer(0.6).timeout
+	if is_instance_valid(_over_btn):
+		_over_btn.disabled = false

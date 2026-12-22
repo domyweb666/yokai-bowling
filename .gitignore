@@ -1,0 +1,15 @@
+# Godot
+.godot/
+*.translation
+# iOS 匯出結果
+build/
+*.ipa
+*.xcarchive/
+# 簽章憑證、金鑰
+.secrets/
+*.p12
+*.p8
+*.cer
+*.mobileprovision
+# 測試截圖
+tests/shots/
