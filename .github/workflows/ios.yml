@@ -109,6 +109,7 @@ jobs:
           T="$HOME/Library/Application Support/Godot/export_templates/4.7.2.stable"
           mkdir -p "$T" && cp dl/tpl/* "$T/"
           touch dl/.gdignore
+          mkdir -p build && touch build/.gdignore
 
       - name: 用 Godot 產生 Xcode 專案
         env:
