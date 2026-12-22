@@ -12,8 +12,30 @@ const FORMS := [
 	[["OOOO", "OOOO", ".OO.", "OOOO"], ["OOOO", "OOOO", "OOOO", "O..O"]],
 ]
 
+## 回合制的陣型，最前面那排寫在最上面，每排自動置中。
+## A、B、C 是一般妖怪（同字母同一種），R 赤鬼要撞兩次，L 提燈小僧會爆炸
+const TURN_INTRO := [
+	["A", "BB", "AAA", "BBBB"],
+	["AAAA", "BBB", "CCCC", "AAA", "BB"],
+	["BBBB", "ALA", "BBBB", "CLC", "AAAA"],
+	["A..A", ".RR.", "BBBB", "AAA", "CCCC"],
+	["AAAA", "BLB", "AAAA"],
+]
+const TURN_FORMS := [
+	["R..R", "ALA", "BBBB", "CLC", "AAAA"],
+	["AA..", "RAA", "BBLB", "RCC", "CCLB"],
+	[".RR.", "R..R", "ALLA", "BBBB", "CCC", "BB"],
+	["A..A", "BRB", "LAAL", "BRB", "CCCC", "AA"],
+	["RAAR", "BBB", "C..C", "RLR", "BBBB", "CCC"],
+	["LRRL", "AAA", "BRRB", "CCC", "ABBA", "CLC"],
+]
+const TURN_BOSS_FORMS := [["RAAR", "BLB", "AAAA"], ["ARA", "LBBL", "RAR", "BBBB"]]
+
 signal yokai_spawned(yokai: Yokai)
 signal boss_spawned(boss: Boss)
+
+const KIND_ONI := 0
+const KIND_LAMP := 7
 
 var cfg: GameConfig
 var field: Node3D
@@ -93,6 +115,8 @@ func _pair_up(layout: Array) -> void:
 ## 出一關的妖怪，回傳有幾隻（不含大將）。
 func spawn_wave() -> int:
 	wave += 1
+	if cfg.turn_mode:
+		return _spawn_turn_wave()
 	var speed := minf(cfg.advance_speed + (wave - 1) * cfg.advance_speed_step, cfg.advance_speed_max)
 	var layout := make_layout(wave)
 	var count := 0
@@ -115,6 +139,50 @@ func spawn_wave() -> int:
 		var bz := cfg.spawn_z - layout.size() * cfg.row_spacing - cfg.boss_gap
 		var b := spawn_boss(_kind_order[randi() % kinds_for_wave(wave)], Vector3(0.0, 0.0, bz))
 		b.emerge(exit_pos, layout.size() * cfg.emerge_row_gap + 0.4, cfg.emerge_time)
+	return count
+
+
+func turn_form(w: int) -> Array:
+	if w <= TURN_INTRO.size():
+		return TURN_INTRO[w - 1]
+	return (TURN_BOSS_FORMS if is_boss_wave(w) else TURN_FORMS).pick_random()
+
+
+func _spawn_turn_wave() -> int:
+	var form := turn_form(wave)
+	# 一般妖怪每關換三種
+	var pool: Array[int] = []
+	for k in _kind_order:
+		if k != KIND_ONI and k != KIND_LAMP:
+			pool.append(k)
+	pool.shuffle()
+	var legend := {"A": pool[0], "B": pool[1], "C": pool[2], "R": KIND_ONI, "L": KIND_LAMP}
+	# 每過一夜，第一排站近一公尺
+	var front := minf(cfg.turn_front_z + 1.0 * ((wave - 1) / cfg.rounds_per_night), -10.0)
+	var flip := wave > TURN_INTRO.size() and randf() < 0.5
+	var tough := clampf((wave - cfg.turn_tough_from + 1) * cfg.turn_tough_step, 0.0, cfg.turn_tough_max)
+	var count := 0
+	for r in form.size():
+		var line: String = form[r]
+		for c in line.length():
+			if line[c] == ".":
+				continue
+			count += 1
+			var x := (c - (line.length() - 1) * 0.5) * cfg.turn_col_spacing * (-1.0 if flip else 1.0)
+			var kind: int = legend[line[c]]
+			if kind != KIND_LAMP and randf() < tough:
+				kind = KIND_ONI
+			var y := spawn_one(kind, Vector3(x, Yokai.STAND_Y, front - r * cfg.turn_row_spacing), 0.0)
+			if y.kind == KIND_ONI:
+				y.set_bottle(Yokai.Trait.TOUGH)
+			elif y.kind == KIND_LAMP:
+				y.set_bottle(Yokai.Trait.BOMB)
+			y.emerge(exit_pos + Vector3(x * 0.3, 0, 0), r * cfg.emerge_row_gap * 0.5 + absf(x) * 0.08, cfg.emerge_time)
+	if is_boss_wave(wave):
+		var bz := front - form.size() * cfg.turn_row_spacing - 1.2
+		var b := spawn_boss(pool[3], Vector3(0.0, 0.0, bz))
+		b.speed = 0.0
+		b.emerge(exit_pos, form.size() * cfg.emerge_row_gap * 0.5 + 0.3, cfg.emerge_time)
 	return count
 
 

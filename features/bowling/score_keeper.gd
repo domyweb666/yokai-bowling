@@ -34,7 +34,7 @@ func setup(config: GameConfig) -> void:
 	lives = cfg.lives
 	var f := ConfigFile.new()
 	if f.load(save_path) == OK:
-		best = int(f.get_value("score", "best", 0))
+		best = int(f.get_value("score", _best_key(), 0))
 
 
 func on_sealed() -> void:
@@ -96,13 +96,20 @@ func on_crossed_line(amount := 1) -> bool:
 	return true
 
 
+## 新舊玩法分數差很多，最高分分開記。
+func _best_key() -> String:
+	return "best_turn" if cfg.turn_mode else "best"
+
+
 func save_best() -> void:
 	if score <= best:
 		return
 	is_record = true
 	best = score
 	var f := ConfigFile.new()
-	f.set_value("score", "best", best)
+	# 先讀舊檔，免得洗掉另一種玩法的紀錄
+	f.load(save_path)
+	f.set_value("score", _best_key(), best)
 	f.save(save_path)
 
 

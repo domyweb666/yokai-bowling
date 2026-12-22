@@ -51,6 +51,22 @@ class BallIcon extends Control:
 			draw_circle(c + p, 6, Color(0.2, 0.05, 0.08))
 
 
+## 球袋裡排隊的小球。
+class BallDot extends Control:
+	var color: Color
+
+	func _init(c: Color) -> void:
+		color = c
+		custom_minimum_size = Vector2(56, 56)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _draw() -> void:
+		var c := size * 0.5
+		draw_circle(c, 27, Color(0.13, 0.08, 0.16))
+		draw_circle(c, 23, color)
+		draw_circle(c + Vector2(-7, -8), 7, Color(1, 1, 1, 0.45))
+
+
 ## 暫停鍵中間的兩條直槓。
 class PauseBars extends Control:
 	func _init() -> void:

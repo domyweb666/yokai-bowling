@@ -112,6 +112,16 @@ func emerge(from: Vector3, delay: float, sec: float) -> void:
 		_emerging = false)
 
 
+## 回合制：往前跳一步。
+func hop(dist: float, sec: float) -> void:
+	if _gone or _emerging:
+		return
+	var from := global_position
+	var t := create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+	t.tween_method(func(k: float) -> void:
+		global_position = from + Vector3(0, sin(k * PI) * 0.9, dist * k), 0.0, 1.0, sec)
+
+
 func is_gone() -> bool:
 	return _gone
 

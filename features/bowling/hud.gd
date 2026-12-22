@@ -18,9 +18,14 @@ const MARGIN := 36.0
 
 const HINT_AIM := "手指往上滑，球就照那條線滾\n一球碰到兩隻同類，就能封印"
 const HINT_STEER := "滑彎的，球也會跟著彎\n球有限，用完牠們會衝過來"
+const HINT_TURN_1 := "手指往上滑，球就照那條線滾\n撞倒的妖怪全部收伏"
+const HINT_TURN_2 := "每丟一球，牠們往前跳一步\n別讓牠們跳過紅線"
 const NUMERALS: Array[String] = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"]
 ## 投到第幾球之後不再顯示說明
 const HINT_THROWS := 3
+
+## 回合制：左下角改成顯示接下來的球。要在加進場景前設定
+var turn_mode := false
 
 var _root: Control
 var _top: Control
@@ -54,6 +59,9 @@ var _over_title: Label
 var _over_text: Label
 var _over_btn: Button
 var _balls: Label
+var _ball_name: Label
+var _next_row: HBoxContainer
+var _mode_btn: Button
 var _charm_view: Control
 var _charm_row: VBoxContainer
 var _shown_cards: Array[Dictionary] = []
@@ -237,12 +245,15 @@ func _build_middle() -> void:
 	_hint_box.grow_vertical = Control.GROW_DIRECTION_BOTH
 	_hint_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(_hint_box)
-	_hint = _make_label(HINT_AIM, 44)
+	_hint = _make_label(HINT_TURN_1 if turn_mode else HINT_AIM, 44)
 	_hint_box.add_child(_hint)
 
 
 ## 左下角：剩幾顆球。
 func _build_balls() -> void:
+	if turn_mode:
+		_build_queue()
+		return
 	var box := HBoxContainer.new()
 	box.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	box.grow_vertical = Control.GROW_DIRECTION_BEGIN
@@ -257,11 +268,43 @@ func _build_balls() -> void:
 	box.add_child(_balls)
 
 
+## 回合制左下角：手上這顆的名字，下面一排是接下來的球。
+func _build_queue() -> void:
+	var col := VBoxContainer.new()
+	col.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	col.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	col.offset_left = MARGIN
+	col.offset_bottom = -64
+	col.offset_top = -64
+	col.add_theme_constant_override("separation", 6)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(col)
+	_ball_name = _make_label("", 56)
+	_ball_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	col.add_child(_ball_name)
+	_next_row = HBoxContainer.new()
+	_next_row.add_theme_constant_override("separation", 8)
+	_next_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(_next_row)
+
+
+func set_queue(queue: Array[Ball.Type]) -> void:
+	_ball_name.text = Ball.TYPE_NAME[queue[0]]
+	_ball_name.add_theme_color_override("font_color", Ball.TYPE_COLOR[queue[0]].lightened(0.45))
+	for c in _next_row.get_children():
+		c.queue_free()
+	_next_row.add_child(_make_label("接著", 36, Color(0.88, 0.84, 0.96)))
+	for i in range(1, queue.size()):
+		_next_row.add_child(HudIcons.BallDot.new(Ball.TYPE_COLOR[queue[i]]))
+	if queue.size() == 1:
+		_next_row.add_child(_make_label("重新洗牌", 36, Color(0.88, 0.84, 0.96)))
+
+
 func _build_charms() -> void:
 	var made := _make_overlay()
 	_charm_view = made[0]
 	var col := made[1] as VBoxContainer
-	col.add_child(_make_label("挑一張符咒", 76, GOLD))
+	col.add_child(_make_label("挑一張" if turn_mode else "挑一張符咒", 76, GOLD))
 	_charm_row = VBoxContainer.new()
 	_charm_row.add_theme_constant_override("separation", 26)
 	col.add_child(_charm_row)
@@ -313,6 +356,8 @@ func _build_pause() -> void:
 	_haptic_btn = _make_button("", PANEL, EDGE, _toggle_haptics)
 	col.add_child(_haptic_btn)
 	col.add_child(_make_button("重新開始", PANEL, EDGE, _restart))
+	_mode_btn = _make_button("改玩舊玩法" if turn_mode else "改玩新玩法", PANEL, GOLD, _switch_mode)
+	col.add_child(_mode_btn)
 	_refresh_settings()
 
 
@@ -342,6 +387,13 @@ func set_paused(on: bool) -> void:
 func _restart() -> void:
 	get_tree().paused = false
 	restart_requested.emit()
+
+
+## 換玩法要重新開一局。
+func _switch_mode() -> void:
+	Settings.turn_mode = not Settings.turn_mode
+	Settings.save_file()
+	_restart()
 
 
 func _toggle_sound() -> void:
@@ -402,7 +454,7 @@ func _process(_delta: float) -> void:
 ## 投出一球：前幾球依序換說明，之後收起來。
 func on_throw() -> void:
 	_throws += 1
-	_hint.text = HINT_STEER
+	_hint.text = HINT_TURN_2 if turn_mode else HINT_STEER
 	_hint_box.visible = _throws < HINT_THROWS
 
 

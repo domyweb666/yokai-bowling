@@ -32,6 +32,7 @@ func _ready() -> void:
 	cfg = (load(CONFIG_PATH) as GameConfig).duplicate() as GameConfig
 	charms = Charms.new(cfg)
 	Settings.load_file()
+	cfg.turn_mode = Settings.turn_mode
 	scene = ShrineScene.new()
 	add_child(scene)
 	scene.setup(cfg)
@@ -71,12 +72,14 @@ func _ready() -> void:
 	frenzy.setup(cfg)
 	add_child(frenzy)
 
-	rounds = Rounds.new()
+	var turns: TurnRounds = TurnRounds.new() if cfg.turn_mode else null
+	rounds = turns if turns != null else Rounds.new()
 	rounds.setup(cfg, spawner, frenzy)
 	add_child(rounds)
 	thrower.has_ball = rounds.can_throw
 
 	hud = Hud.new()
+	hud.turn_mode = cfg.turn_mode
 	add_child(hud)
 	hud.bind_frenzy(frenzy)
 
@@ -87,6 +90,10 @@ func _ready() -> void:
 	rounds.rush_started.connect(_on_rush)
 	rounds.round_ended.connect(_on_round_ended)
 	rounds.ready_for_next.connect(_on_ready_for_next)
+	if turns != null:
+		turns.bag_changed.connect(_on_bag_changed)
+		turns.stepped.connect(_on_stepped)
+		seals.bursted.connect(_on_burst)
 	hud.charm_picked.connect(_on_charm_picked)
 	frenzy.started.connect(_on_frenzy_started)
 	frenzy.ended.connect(_on_frenzy_ended)
@@ -148,13 +155,15 @@ func _on_yokai_spawned(y: Yokai) -> void:
 	y.crossed_line.connect(_on_crossed_line)
 	y.armor_broken.connect(_on_armor_broken)
 	y.exploded.connect(_on_bomb)
+	y.felled.connect(_on_felled)
 
 
 func _process(delta: float) -> void:
 	if _ice > 0.0:
 		_ice -= delta
 	cfg.march_scale = 0.0 if _ice > 0.0 else 1.0
-	frenzy.hold = rounds.active and rounds.state != Rounds.State.PLAY
+	# 回合制的夜行算球數，不倒數
+	frenzy.hold = cfg.turn_mode or (rounds.active and rounds.state != Rounds.State.PLAY)
 	if Engine.time_scale < 1.0 and Time.get_ticks_msec() >= _slow_until:
 		Engine.time_scale = 1.0
 
@@ -174,16 +183,63 @@ func _slow_motion(ms: int) -> void:
 func _on_armor_broken(y: Yokai) -> void:
 	sfx.play("boss_hit", 1.4, -4.0)
 	fx.ring(y.global_position, Color(0.7, 0.75, 0.9), 0.9)
-	fx.text(y.global_position + Vector3.UP * 1.5, "裂開了", Color(0.85, 0.9, 1.0))
+	# 回合制一次會裂好幾隻，字會疊成一團
+	if not cfg.turn_mode:
+		fx.text(y.global_position + Vector3.UP * 1.5, "裂開了", Color(0.85, 0.9, 1.0))
 
 
 func _on_bomb(y: Yokai) -> void:
 	var pos := y.global_position
-	fx.ring(pos, Color(1.0, 0.6, 0.15), cfg.bomb_radius)
+	var radius := cfg.turn_bomb_radius if cfg.turn_mode else cfg.bomb_radius
+	fx.ring(pos, Color(1.0, 0.6, 0.15), radius)
 	sfx.play("boss_down", 1.5, -4.0)
 	scene.shake(0.5)
 	Settings.buzz(50, 0.8)
-	seals.shockwave(pos, cfg.bomb_radius, cfg.bomb_impulse, cfg.bomb_up)
+	seals.shockwave(pos, radius, cfg.bomb_impulse, cfg.bomb_up)
+
+
+## 回合制：撞倒一隻就收伏一隻，同一球裡越後面的分數越高、音越高。
+func _on_felled(y: Yokai) -> void:
+	if not is_instance_valid(y):
+		return
+	score.on_sealed()
+	frenzy.add(cfg.turn_frenzy_gain)
+	sfx.play("seal", minf(0.9 + 0.07 * score.chain, 2.0), -5.0)
+	fx.seal(y.global_position, YokaiKinds.color_of(y.kind))
+	# 連著倒時隔幾隻才飄一次字，不然會疊成一團
+	if score.chain <= 2 or score.chain % 4 == 0:
+		fx.text(y.global_position + Vector3.UP * 1.2, "+%d" % score.last_gain, Color(1, 0.9, 0.4), mini(70 + 6 * score.chain, 150))
+	scene.shake(minf(0.12 + 0.04 * score.chain, 0.7))
+	Settings.buzz(20, minf(0.3 + 0.06 * score.chain, 1.0))
+	if rounds.active and _none_standing():
+		_slow_motion(450)
+
+
+func _none_standing() -> bool:
+	if not get_tree().get_nodes_in_group("boss").is_empty():
+		return false
+	for n in get_tree().get_nodes_in_group("yokai"):
+		if not (n as Yokai).has_fallen():
+			return false
+	return true
+
+
+func _on_burst(pos: Vector3, kind: int) -> void:
+	sfx.play("boss_down", 1.7, -6.0)
+	fx.ring(pos, YokaiKinds.color_of(kind), cfg.turn_burst_radius)
+	scene.shake(0.35)
+
+
+func _on_bag_changed(queue: Array[Ball.Type]) -> void:
+	thrower.ball_type = queue[0]
+	hud.set_queue(queue)
+
+
+func _on_stepped(danger: bool) -> void:
+	sfx.play("hit", 0.55, -8.0)
+	scene.shake(0.12)
+	if danger:
+		hud.flash("再一步就過線！", Color(1.0, 0.4, 0.35))
 
 
 func _on_rush() -> void:
@@ -227,6 +283,10 @@ func _on_ready_for_next(clean: bool) -> void:
 
 func _on_charm_picked(id: String) -> void:
 	charms.take(id)
+	if id == "iron_ball":
+		(rounds as TurnRounds).upgrade_bag(Ball.Type.IRON)
+	elif id == "split_ball":
+		(rounds as TurnRounds).upgrade_bag(Ball.Type.SPLIT)
 	if id == "lamp":
 		score.add_life()
 	thrower.refresh_ball()
@@ -346,6 +406,8 @@ func _on_left_field(y: Yokai) -> void:
 
 ## 有妖怪過線。回傳有沒有真的滅燈籠。
 func _lose_lamp(amount: int) -> bool:
+	if rounds is TurnRounds:
+		(rounds as TurnRounds).on_line_crossed()
 	if rounds.state == Rounds.State.RUSH:
 		if rounds.rush_paid:
 			return false

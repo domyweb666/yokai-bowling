@@ -7,9 +7,19 @@ signal bumped(ball: Ball)
 ## 這顆球先後碰到兩隻同類
 signal linked(a: Yokai, b: Yokai)
 
+## 這顆球撞到第一隻妖怪，要裂開了
+signal split(ball: Ball)
+
+## 封印球＝普通、鐵球＝很重、分身球＝撞到就裂成三顆
+enum Type { SEAL, IRON, SPLIT }
+
+const TYPE_NAME: Array[String] = ["封印球", "鐵球", "分身球"]
+const TYPE_COLOR: Array[Color] = [Color(0.45, 0.28, 0.7), Color(0.42, 0.46, 0.55), Color(0.2, 0.75, 0.85)]
+
 const SKIN_PATH := "res://features/bowling/textures/ball_%s.png"
 
 var cfg: GameConfig
+var type := Type.SEAL
 ## 還在照著手指的線走
 var guided := false
 ## 這顆球碰過、還沒配對的妖怪：種類 -> 妖怪
@@ -25,10 +35,11 @@ var _boosted := false
 var _spin_left := 0.6
 
 
-func setup(config: GameConfig, size_scale := 1.0) -> void:
+func setup(config: GameConfig, size_scale := 1.0, ball_type := Type.SEAL) -> void:
 	cfg = config
+	type = ball_type
 	radius = cfg.ball_radius * size_scale
-	mass = cfg.ball_mass * size_scale
+	mass = cfg.ball_mass * size_scale * (cfg.iron_mass if type == Type.IRON else 1.0)
 	# 第 3 層是只擋球的護欄
 	collision_mask = 1 | 4
 	contact_monitor = true
@@ -49,11 +60,11 @@ func setup(config: GameConfig, size_scale := 1.0) -> void:
 	sphere.radius = radius
 	shape.shape = sphere
 	add_child(shape)
-	add_child(make_visual(radius))
+	add_child(make_visual(radius, "charm", type))
 
 
 ## 球的外觀：一顆球體加一張貼圖。換款式只要多放一張 textures/ball_{名字}.png。
-static func make_visual(radius: float, skin := "charm") -> Node3D:
+static func make_visual(radius: float, skin := "charm", ball_type := Type.SEAL) -> Node3D:
 	var root := Node3D.new()
 	var mi := MeshInstance3D.new()
 	var sm := SphereMesh.new()
@@ -65,6 +76,13 @@ static func make_visual(radius: float, skin := "charm") -> Node3D:
 	var mat := StandardMaterial3D.new()
 	mat.albedo_texture = load(SKIN_PATH % skin) as Texture2D
 	mat.roughness = 0.3
+	if ball_type == Type.IRON:
+		mat.albedo_texture = null
+		mat.albedo_color = Color(0.3, 0.33, 0.4)
+		mat.metallic = 0.6
+	elif ball_type == Type.SPLIT:
+		mat.emission_enabled = true
+		mat.emission = Color(0.05, 0.45, 0.55)
 	mi.material_override = mat
 	root.add_child(mi)
 	return root
@@ -97,6 +115,9 @@ func notify_hit() -> void:
 
 func touch(y: Yokai) -> void:
 	notify_hit()
+	if type == Type.SPLIT:
+		type = Type.SEAL
+		split.emit(self)
 	if not cfg.link_enabled:
 		return
 	var other: Variant = _touched.get(y.kind)

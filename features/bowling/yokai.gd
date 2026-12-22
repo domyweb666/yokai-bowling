@@ -9,14 +9,18 @@ signal crossed_line(yokai: Yokai)
 signal ball_hit(yokai: Yokai)
 signal armor_broken(yokai: Yokai)
 signal exploded(yokai: Yokai)
+## 回合制：被撞倒，算收伏了
+signal felled(yokai: Yokai)
 
 enum State { STANDING, TUMBLING, DOWN, GETTING_UP, GONE, EMERGING }
 
-## 特殊瓶身：鐵瓶要先打裂、急行瓶走得快、爆瓶被打到會爆炸
-enum Trait { NONE, IRON, SWIFT, BOMB }
+## 特殊瓶身：鐵瓶要先打裂、急行瓶走得快、爆瓶被打到會爆炸、
+## 硬瓶（回合制的赤鬼）要撞兩次，鐵球一次就倒
+enum Trait { NONE, IRON, SWIFT, BOMB, TOUGH }
 
 const TRAIT_COLOR: Array[Color] = [
 	Color(0.97, 0.95, 0.93), Color(0.24, 0.26, 0.34), Color(0.95, 0.3, 0.32), Color(1.0, 0.66, 0.12),
+	Color(0.5, 0.09, 0.1),
 ]
 const STAND_Y := 0.5
 const BODY_RADIUS := 0.28
@@ -38,6 +42,10 @@ var _body_mesh: MeshInstance3D
 var _grace := 0.0
 var _fuse := -1.0
 var _clock := 0.0
+## 回合制：倒下多久了，-1 是還沒倒
+var _fell_age := -1.0
+## 跟同類撞出爆炸了沒，一隻只炸一次
+var burst_done := false
 
 
 func setup(config: GameConfig, yokai_kind: int, speed: float) -> void:
@@ -148,7 +156,7 @@ static func emerge_path(from: Vector3, slot: Vector3, t: float, stand_y: float) 
 func knock(impulse: Vector3) -> void:
 	if state == State.GONE or state == State.EMERGING:
 		return
-	if bottle == Trait.IRON:
+	if bottle == Trait.IRON or bottle == Trait.TOUGH:
 		_break_armor()
 		return
 	if _grace > 0.0:
@@ -160,6 +168,7 @@ func knock(impulse: Vector3) -> void:
 	state = State.TUMBLING
 	_rest_timer = 0.0
 	_light_fuse()
+	_fall()
 	apply_central_impulse(impulse)
 	var flat := Vector3(impulse.x, 0.0, impulse.z)
 	if flat.length() > 0.01:
@@ -171,6 +180,40 @@ func knock(impulse: Vector3) -> void:
 func _light_fuse() -> void:
 	if bottle == Trait.BOMB and _fuse < 0.0:
 		_fuse = cfg.bomb_delay
+
+
+## 回合制：倒了就算收伏，過一下由 _physics_process 收走。
+func _fall() -> void:
+	if cfg.turn_mode and _fell_age < 0.0:
+		_fell_age = 0.0
+		felled.emit.call_deferred(self)
+
+
+func has_fallen() -> bool:
+	return _fell_age >= 0.0
+
+
+func _hit_by_iron(s: PhysicsDirectBodyState3D) -> bool:
+	for i in s.get_contact_count():
+		var b := s.get_contact_collider_object(i) as Ball
+		if b != null and b.type == Ball.Type.IRON:
+			return true
+	return false
+
+
+## 回合制：往前跳一步。
+func hop(dist: float, sec: float) -> void:
+	if state != State.STANDING:
+		return
+	state = State.GETTING_UP
+	freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	freeze = true
+	var z := global_position.z
+	_tween = create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+	_tween.tween_method(func(t: float) -> void:
+		global_position.z = z + dist * t
+		global_position.y = STAND_Y + sin(t * PI) * 0.7, 0.0, 1.0, sec)
+	_tween.tween_callback(_finish_get_up)
 
 
 func vanish() -> void:
@@ -191,6 +234,11 @@ func _physics_process(delta: float) -> void:
 		if _fuse <= 0.0:
 			set_bottle(Trait.NONE)
 			exploded.emit(self)
+	if _fell_age >= 0.0:
+		_fell_age += delta
+		if _fell_age >= cfg.turn_fell_time:
+			vanish()
+			return
 	var v := linear_velocity.length()
 	match state:
 		State.STANDING:
@@ -260,11 +308,16 @@ func _integrate_forces(s: PhysicsDirectBodyState3D) -> void:
 				_break_armor()
 				_stand(s)
 				return
+			if bottle == Trait.TOUGH and not _hit_by_iron(s):
+				_break_armor()
+				_stand(s)
+				return
 			_light_fuse()
 			# 被撞到：不再管它，這一下飛多遠、怎麼轉，全照物理引擎算出來的結果
 			state = State.TUMBLING
 			_rest_timer = 0.0
 			_prev_speed = s.linear_velocity.length()
+			_fall()
 			return
 		_stand(s)
 	elif state == State.TUMBLING or state == State.DOWN:

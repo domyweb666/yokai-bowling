@@ -20,6 +20,41 @@ extends Resource
 ## 掉到這個高度以下算出界
 @export var fall_out_y := -2.0
 
+@export_group("回合制玩法")
+## 新玩法：撞倒就收伏、丟一球妖怪才走一步。由暫停選單的開關決定，這裡改了沒用
+var turn_mode := false
+## 第一排站在哪
+@export var turn_front_z := -14.0
+## 前後排、左右隔多遠。越開越難連著倒
+@export var turn_row_spacing := 1.9
+@export var turn_col_spacing := 1.1
+## 第 6 關起，一般妖怪換成赤鬼的機率，每關加一點
+@export var turn_tough_from := 6
+@export var turn_tough_step := 0.06
+@export var turn_tough_max := 0.6
+## 每回合往前跳幾公尺、跳多久
+@export var turn_step := 3.2
+## 每關多跳多少、最多跳多遠。這是回合制最主要的難度旋鈕
+@export var turn_step_grow := 0.3
+@export var turn_step_max := 7.2
+@export var turn_step_time := 0.45
+## 一球最多等幾秒
+@export var turn_roll_max := 5.0
+## 倒下後幾秒收走
+@export var turn_fell_time := 0.8
+## 同類相撞的爆炸：多遠、多大力、往上掀多少
+@export var turn_burst_radius := 1.1
+@export var turn_burst_impulse := 3.0
+@export var turn_burst_up := 2.0
+## 提燈小僧的爆炸
+@export var turn_bomb_radius := 1.9
+## 百鬼夜行可以連丟幾球、每收一隻加多少妖力
+@export var turn_frenzy_throws := 3
+@export var turn_frenzy_gain := 4.0
+## 鐵球有多重（倍）、分身球裂開後的角度
+@export var iron_mass := 5.0
+@export var split_degrees := 13.0
+
 @export_group("鏡頭")
 ## 用哪一組鏡頭（0 起算）。各組的數字在 shrine_scene.gd 的 CAM_PRESETS，5 是定案的 F
 @export var cam_preset := 5

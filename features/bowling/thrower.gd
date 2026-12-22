@@ -37,6 +37,8 @@ var has_ball := func() -> bool: return true
 var frenzy := false: set = set_frenzy
 ## 這一關接下來還有幾球會帶分身
 var clones_left := 0
+## 手上這顆是哪種球，由 TurnRounds 的球袋決定
+var ball_type := Ball.Type.SEAL: set = set_ball_type
 
 var _aiming := false: set = _set_aiming
 var _points: Array[Vector2] = []
@@ -122,6 +124,38 @@ func set_frenzy(on: bool) -> void:
 		_cooldown = minf(_cooldown, cfg.frenzy_cooldown)
 
 
+func set_ball_type(t: Ball.Type) -> void:
+	if t == ball_type:
+		return
+	ball_type = t
+	if _preview != null:
+		_preview.free()
+		_preview = Ball.make_visual(cfg.ball_radius, "charm", t)
+		_preview.visible = false
+		add_child(_preview)
+		refresh_ball()
+
+
+## 分身球：撞到的地方往左右再射出兩顆小的。
+func _on_split(ball: Ball) -> void:
+	var dir := ball.travel_dir()
+	var speed := maxf(ball.travel_speed(), cfg.throw_speed_min)
+	for side: float in [-1.0, 1.0]:
+		var twin := Ball.new()
+		twin.setup(cfg, _ball_scale() * 0.75)
+		var d := dir.rotated(Vector3.UP, deg_to_rad(-side * cfg.split_degrees))
+		# 從母球後面一點出來，才不會卡進妖怪裡
+		twin.position = ball.global_position - dir * 0.5 + dir.cross(Vector3.UP) * side * 0.7
+		twin.position.x = clampf(twin.position.x, -_max_x(), _max_x())
+		twin.position.y = twin.radius
+		get_parent().add_child(twin)
+		var shot := Shot.new()
+		shot.slope = d.x / maxf(-d.z, 0.1)
+		shot.speed = speed
+		twin.launch(shot)
+		ball_spawned.emit(twin)
+
+
 ## 球的大小變了（夜行、巨球符）就重新擺好。
 func refresh_ball() -> void:
 	if _preview != null:
@@ -152,7 +186,7 @@ func throw_ball(deg: float, from_x := 0.0) -> Ball:
 
 
 func throw_shot(shot: Shot) -> Ball:
-	var ball := _spawn_ball(shot, _ball_scale())
+	var ball := _spawn_ball(shot, _ball_scale(), ball_type)
 	if clones_left > 0:
 		clones_left -= 1
 		for side: float in [-1.0, 1.0]:
@@ -171,9 +205,10 @@ func throw_shot(shot: Shot) -> Ball:
 	return ball
 
 
-func _spawn_ball(shot: Shot, size: float) -> Ball:
+func _spawn_ball(shot: Shot, size: float, type := Ball.Type.SEAL) -> Ball:
 	var ball := Ball.new()
-	ball.setup(cfg, size)
+	ball.setup(cfg, size, type)
+	ball.split.connect(_on_split, CONNECT_DEFERRED)
 	ball.position = Vector3(shot.x, ball.radius, position.z)
 	get_parent().add_child(ball)
 	ball.launch(shot)
