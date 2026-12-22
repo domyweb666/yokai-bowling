@@ -6,6 +6,7 @@ extends CanvasLayer
 signal restart_requested
 signal pause_changed(paused: bool)
 signal settings_changed
+signal charm_picked(id: String)
 
 const INK := Color(0.1, 0.05, 0.15)
 const PANEL := Color(0.14, 0.08, 0.24, 0.86)
@@ -15,8 +16,9 @@ const RED := Color(0.86, 0.24, 0.18)
 const GAUGE_SIZE := Vector2(236, 30)
 const MARGIN := 36.0
 
-const HINT_AIM := "讓同一種妖怪撞在一起，就能封印\n拖曳瞄準，放開投球"
-const HINT_STEER := "球滾出去之後\n按住左右滑，球會跟著拐彎"
+const HINT_AIM := "手指往上滑，球就照那條線滾\n一球碰到兩隻同類，就能封印"
+const HINT_STEER := "滑彎的，球也會跟著彎\n球有限，用完牠們會衝過來"
+const NUMERALS: Array[String] = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"]
 ## 投到第幾球之後不再顯示說明
 const HINT_THROWS := 3
 
@@ -51,6 +53,10 @@ var _over: Control
 var _over_title: Label
 var _over_text: Label
 var _over_btn: Button
+var _balls: Label
+var _charm_view: Control
+var _charm_row: VBoxContainer
+var _shown_cards: Array[Dictionary] = []
 
 
 # ---------- 小工具 ----------
@@ -81,6 +87,7 @@ func _style_button(b: Button, fill: Color, edge: Color, radius := 26) -> void:
 	b.focus_mode = Control.FOCUS_NONE
 	b.add_theme_stylebox_override("normal", _box(fill, edge, radius))
 	b.add_theme_stylebox_override("hover", _box(fill, edge, radius))
+	b.add_theme_stylebox_override("disabled", _box(fill, edge, radius))
 	b.add_theme_stylebox_override("pressed", _box(fill.darkened(0.3), edge, radius))
 
 
@@ -128,6 +135,8 @@ func _ready() -> void:
 	_root.add_child(_top)
 	_build_top()
 	_build_middle()
+	_build_balls()
+	_build_charms()
 	_build_pause()
 	_build_over()
 	_fit_safe_area()
@@ -153,8 +162,10 @@ func _build_top() -> void:
 	_pause_btn.pressed.connect(func() -> void: set_paused(true))
 	_top.add_child(_pause_btn)
 
-	_wave = _make_label("第 1 波", 46)
-	_wave.position = Vector2(MARGIN + 128, 24)
+	_wave = _make_label("第一夜 1／10", 42)
+	# 放在燈籠下面，分數變長時才不會疊到
+	_wave.position = Vector2(MARGIN, 220)
+	_wave.add_theme_stylebox_override("normal", _box(PANEL, EDGE, 18, 3, 12))
 	_top.add_child(_wave)
 
 	_lives = HBoxContainer.new()
@@ -228,6 +239,67 @@ func _build_middle() -> void:
 	_root.add_child(_hint_box)
 	_hint = _make_label(HINT_AIM, 44)
 	_hint_box.add_child(_hint)
+
+
+## 左下角：剩幾顆球。
+func _build_balls() -> void:
+	var box := HBoxContainer.new()
+	box.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	box.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	box.offset_left = MARGIN
+	box.offset_bottom = -80
+	box.offset_top = -80
+	box.add_theme_constant_override("separation", 14)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(box)
+	box.add_child(HudIcons.BallIcon.new())
+	_balls = _make_label("", 96)
+	box.add_child(_balls)
+
+
+func _build_charms() -> void:
+	var made := _make_overlay()
+	_charm_view = made[0]
+	var col := made[1] as VBoxContainer
+	col.add_child(_make_label("挑一張符咒", 76, GOLD))
+	_charm_row = VBoxContainer.new()
+	_charm_row.add_theme_constant_override("separation", 26)
+	col.add_child(_charm_row)
+
+
+func _make_charm_card(c: Dictionary, level: int) -> Button:
+	var b := _make_button("", PANEL, c.color, func() -> void: _pick_charm(c.id))
+	b.custom_minimum_size = Vector2(780, 220)
+	var row := HBoxContainer.new()
+	row.set_anchors_preset(Control.PRESET_FULL_RECT)
+	row.offset_left = 28
+	row.add_theme_constant_override("separation", 32)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(row)
+	var seal := PanelContainer.new()
+	seal.add_theme_stylebox_override("panel", _box(c.color, GOLD, 80, 6))
+	seal.custom_minimum_size = Vector2(160, 160)
+	seal.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	seal.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(seal)
+	var icon := _make_label(c.icon, 92)
+	icon.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	seal.add_child(icon)
+	var text := VBoxContainer.new()
+	text.alignment = BoxContainer.ALIGNMENT_CENTER
+	text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(text)
+	for l: Label in [_make_label(c.name + ("（第 %d 張）" % (level + 1) if level > 0 else ""), 54), _make_label(c.desc, 40, Color(0.88, 0.84, 0.96))]:
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+		text.add_child(l)
+	return b
+
+
+func _pick_charm(id: String) -> void:
+	if not _charm_view.visible:
+		return
+	_charm_view.visible = false
+	charm_picked.emit(id)
 
 
 func _build_pause() -> void:
@@ -339,8 +411,31 @@ func set_aiming(on: bool) -> void:
 	_hint_box.visible = not on and _throws < HINT_THROWS
 
 
-func set_wave(wave: int) -> void:
-	_wave.text = "第 %d 波" % wave
+func set_round(night: int, n: int, per_night: int) -> void:
+	_wave.text = "第%s夜 %d／%d" % [_numeral(night), n, per_night]
+
+
+static func _numeral(n: int) -> String:
+	return NUMERALS[n - 1] if n <= NUMERALS.size() else str(n)
+
+
+func set_balls(n: int) -> void:
+	_balls.text = "x%d" % n
+	_balls.add_theme_color_override("font_color", Color(1.0, 0.45, 0.4) if n <= 1 else Color.WHITE)
+
+
+func show_charms(cards: Array[Dictionary], charms: Charms) -> void:
+	for c in _charm_row.get_children():
+		c.queue_free()
+	for c in cards:
+		_charm_row.add_child(_make_charm_card(c, charms.level(c.id)))
+	_shown_cards = cards
+	_charm_view.visible = true
+	# 剛出現時先不能按，免得上一劃的手指誤觸
+	for b: Button in _charm_row.get_children():
+		if not b.is_queued_for_deletion():
+			b.disabled = true
+			get_tree().create_timer(0.35).timeout.connect(b.set_disabled.bind(false))
 
 
 static func comma(n: int) -> String:
@@ -376,10 +471,10 @@ func _pop_chain() -> void:
 	_chain_tween.tween_property(_chain, "scale", Vector2.ONE, 0.22).set_ease(Tween.EASE_OUT)
 
 
-func show_game_over(sk: ScoreKeeper) -> void:
+func show_game_over(sk: ScoreKeeper, night: int, n: int) -> void:
 	_over_title.text = "新紀錄！" if sk.is_record else "遊戲結束"
 	_over_title.add_theme_color_override("font_color", GOLD if sk.is_record else Color.WHITE)
-	_over_text.text = "分數 %s\n最高連鎖 x%d\n最高分 %s" % [comma(sk.score), sk.best_chain, comma(sk.best)]
+	_over_text.text = "撐到第%s夜第 %d 關\n分數 %s\n最高連鎖 x%d\n最高分 %s" % [_numeral(night), n, comma(sk.score), sk.best_chain, comma(sk.best)]
 	_hint_box.visible = false
 	_pause_btn.visible = false
 	_over.visible = true

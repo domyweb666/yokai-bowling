@@ -22,6 +22,9 @@ const KINDS: Array[Dictionary] = [
 	{"id": "chochin", "name": "提燈小僧", "color": Color(1.0, 0.50, 0.10), "shape": "lantern"},
 ]
 
+## 讀過的模型：id -> _model_parts 的結果
+static var _models := {}
+
 
 static func count() -> int:
 	return KINDS.size()
@@ -154,23 +157,57 @@ static func make_head(kind: int) -> Node3D:
 	return head
 
 
+## 全部的頭先讀進來，開場做一次，出怪時就不用讀檔。
+static func preload_models() -> void:
+	for info in KINDS:
+		_model_parts(info["id"])
+
+
 static func _make_model(id: String) -> Node3D:
+	var parts := _model_parts(id)
+	if parts.is_empty():
+		return null
+	var model := Node3D.new()
+	for part: Array in parts:
+		var mi := MeshInstance3D.new()
+		mi.mesh = part[0]
+		mi.transform = part[1]
+		model.add_child(mi)
+	return model
+
+
+## 模型拆成 [網格, 縮放好的位置]，每種只讀一次、只量一次大小，之後共用。
+static func _model_parts(id: String) -> Array:
+	if _models.has(id):
+		return _models[id]
+	var parts := []
+	_models[id] = parts
 	var path := MODEL_PATH % id
 	if not ResourceLoader.exists(path):
-		return null
+		return parts
 	var scene := load(path) as PackedScene
 	if scene == null:
-		return null
+		return parts
 	var model := scene.instantiate() as Node3D
 	model.transform = Transform3D(Basis(Vector3.UP, deg_to_rad(MODEL_YAW_DEG)), Vector3.ZERO)
 	var box := _bounds(model, Transform3D.IDENTITY)
-	if box.size.y <= 0.0:
-		return model
-	var s := MODEL_HEIGHT / box.size.y
-	model.basis = model.basis.scaled(Vector3.ONE * s)
-	var center := box.get_center()
-	model.position = Vector3(-center.x * s, -HEAD_RADIUS - box.position.y * s, -center.z * s)
-	return model
+	var fit := Transform3D.IDENTITY
+	if box.size.y > 0.0:
+		var s := MODEL_HEIGHT / box.size.y
+		var center := box.get_center()
+		fit = Transform3D(Basis.from_scale(Vector3.ONE * s), Vector3(-center.x * s, -HEAD_RADIUS - box.position.y * s, -center.z * s))
+	_collect(model, fit, parts)
+	model.free()
+	return parts
+
+
+static func _collect(node: Node, xf: Transform3D, parts: Array) -> void:
+	if node is Node3D:
+		xf = xf * (node as Node3D).transform
+	if node is MeshInstance3D and (node as MeshInstance3D).mesh != null:
+		parts.append([(node as MeshInstance3D).mesh, xf])
+	for c in node.get_children():
+		_collect(c, xf, parts)
 
 
 static func _bounds(node: Node, xf: Transform3D) -> AABB:

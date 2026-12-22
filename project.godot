@@ -39,8 +39,14 @@ pointing/emulate_touch_from_mouse=true
 
 3d/physics_engine="Jolt Physics"
 common/physics_ticks_per_second=60
+common/physics_interpolation=true
 
 [rendering]
 
 renderer/rendering_method="mobile"
 textures/vram_compression/import_etc2_astc=true
+lights_and_shadows/directional_shadow/size=2048
+lights_and_shadows/directional_shadow/size.mobile=2048
+lights_and_shadows/positional_shadow/atlas_size=256
+lights_and_shadows/positional_shadow/atlas_size.mobile=256
+scaling_3d/scale.mobile=0.75

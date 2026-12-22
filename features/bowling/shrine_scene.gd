@@ -20,6 +20,32 @@ const STONE_DARK := Color(0.33, 0.31, 0.4)
 const GLOW := Color(1.0, 0.72, 0.32)
 const GOLD := Color(0.95, 0.75, 0.25)
 
+## 地面這種底下沒東西的不用投影
+const OFF := GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+const SHADOW_DISTANCE := 48.0
+## 比這更遠的布景另外切一塊，只有那塊會算門口的紫光
+const FAR_FROM_GATE := 11.5
+
+## 球道面：木紋，加上兩側燈籠映在地板上的暖光（邊緣亮、中間淡）。
+## 頂點透明度是燈籠照到的光，跟其他布景一樣烘好的。
+const LANE_CODE := """
+shader_type spatial;
+render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
+uniform sampler2D wood : source_color, filter_linear_mipmap, repeat_enable;
+uniform vec3 warm : source_color;
+uniform vec3 sheen : source_color;
+uniform float warm_max;
+uniform vec2 tiles;
+void fragment() {
+	vec3 col = texture(wood, UV * tiles).rgb;
+	float edge = clamp(1.0 - min(UV.x, 1.0 - UV.x) / 0.32, 0.0, 1.0);
+	ALBEDO = col;
+	ROUGHNESS = 0.32;
+	SPECULAR = 0.6;
+	EMISSION = col * warm * (COLOR.a * warm_max) + sheen * (0.04 + 0.38 * edge);
+}
+"""
+
 ## 鏡頭版本：名字、高度、前後位置、看向的高度、看向的遠近、視野角
 const CAM_PRESETS: Array[Array] = [
 	["A", 4.3, 9.1, 0.6, -7.5, 46.0],
@@ -30,6 +56,8 @@ const CAM_PRESETS: Array[Array] = [
 	["F", 5.3, 10.8, 0.3, -7.5, 44.0],
 ]
 
+static var _lane_shader: Shader
+
 var cfg: GameConfig
 var cam_index := 0
 ## 妖怪出來的那間神社
@@ -38,10 +66,14 @@ var _cam: Camera3D
 var _sky: ProceduralSkyMaterial
 var _shake := 0.0
 var _blossoms: Array[Transform3D] = []
+## 石燈籠的光源位置，最後一起烘進布景
+var _lamps := PackedVector3Array()
 
 
 func setup(config: GameConfig) -> void:
 	cfg = config
+	# 布景不會動，鏡頭震動走 offset，都不需要物理插值
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_build_sky()
 	_build_lane()
 	_build_torii()
@@ -49,6 +81,10 @@ func setup(config: GameConfig) -> void:
 	_build_sides()
 	_build_blossoms()
 	_build_petals()
+	_build_lane_top()
+	LowPoly.merge(self, _lamps, _split_z())
+	# 妖怪模型先讀進來，第一次出怪才不會頓
+	YokaiKinds.preload_models()
 
 	_cam = Camera3D.new()
 	add_child(_cam)
@@ -88,6 +124,10 @@ func set_frenzy(on: bool) -> void:
 
 # ---------- 小工具 ----------
 
+func _split_z() -> float:
+	return cfg.lane_far_z - 4.5 + FAR_FROM_GATE
+
+
 func _solid(size: Vector3, pos: Vector3, layer := 1, bounce := 0.0) -> StaticBody3D:
 	var body := StaticBody3D.new()
 	body.collision_layer = layer
@@ -117,6 +157,8 @@ func _build_sky() -> void:
 	_sky.sun_angle_max = 0.0
 	var sky := Sky.new()
 	sky.sky_material = _sky
+	# 天空變色時每格都要重算反射，漸層天空用最小的就夠
+	sky.radiance_size = Sky.RADIANCE_SIZE_32
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
@@ -132,6 +174,9 @@ func _build_sky() -> void:
 	moonlight.light_color = Color(1.0, 0.9, 0.82)
 	moonlight.light_energy = 1.05
 	moonlight.shadow_enabled = true
+	# 一層陰影就好，範圍蓋到妖怪列隊的地方
+	moonlight.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	moonlight.directional_shadow_max_distance = SHADOW_DISTANCE
 	add_child(moonlight)
 
 	# 月亮和光暈
@@ -151,37 +196,7 @@ func _build_lane() -> void:
 	var length := cfg.lane_near_z - far
 	var mid_z := (cfg.lane_near_z + far) * 0.5
 	_solid(Vector3(cfg.lane_width, 0.5, length), Vector3(0, -0.25, mid_z))
-	_box(Vector3(cfg.lane_width, 0.5, length), Color(0.45, 0.25, 0.14), Vector3(0, -0.252, mid_z))
-	# 木紋面
-	var pm := PlaneMesh.new()
-	pm.size = Vector2(cfg.lane_width, length)
-	var top := MeshInstance3D.new()
-	top.mesh = pm
-	var wood := StandardMaterial3D.new()
-	wood.albedo_texture = WOOD
-	wood.uv1_scale = Vector3(2.0, length / cfg.lane_width, 1.0)
-	wood.roughness = 0.32
-	wood.metallic_specular = 0.6
-	top.material_override = wood
-	top.position = Vector3(0, 0.001, mid_z)
-	add_child(top)
-	# 兩側燈籠映在木地板上的暖光：邊緣亮、中間淡
-	var grad := Gradient.new()
-	grad.offsets = PackedFloat32Array([0.0, 0.32, 0.68, 1.0])
-	grad.colors = PackedColorArray([Color(1.0, 0.6, 0.2, 0.42), Color(1.0, 0.6, 0.2, 0.04), Color(1.0, 0.6, 0.2, 0.04), Color(1.0, 0.6, 0.2, 0.42)])
-	var gt := GradientTexture2D.new()
-	gt.gradient = grad
-	var warm := StandardMaterial3D.new()
-	warm.albedo_texture = gt
-	warm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	warm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	warm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	var sheen := MeshInstance3D.new()
-	sheen.mesh = pm
-	sheen.material_override = warm
-	sheen.position = top.position + Vector3.UP * 0.004
-	add_child(sheen)
-
+	_box(Vector3(cfg.lane_width, 0.5, length), Color(0.45, 0.25, 0.14), Vector3(0, -0.252, mid_z)).cast_shadow = OFF
 	# 兩側朱漆護欄
 	if cfg.rail_height > 0.0:
 		for sx: float in [-1.0, 1.0]:
@@ -191,7 +206,7 @@ func _build_lane() -> void:
 			_box(Vector3(0.4, 0.09, length), RED, Vector3(x, cfg.rail_height, mid_z))
 			_box(Vector3(0.03, 0.05, length), GOLD, Vector3(x - sx * 0.165, cfg.rail_height * 0.55, mid_z), Vector3.ZERO, true)
 			# 補平護欄外面原本的溝
-			_box(Vector3(0.9, 0.3, length), STONE_DARK, Vector3(sx * (cfg.lane_width * 0.5 + 0.72), -0.1, mid_z))
+			_box(Vector3(0.9, 0.3, length), STONE_DARK, Vector3(sx * (cfg.lane_width * 0.5 + 0.72), -0.1, mid_z)).cast_shadow = OFF
 	# 只擋球的隱形牆：比護欄高，球一定會彈回來，不會翻出去
 	for sx: float in [-1.0, 1.0]:
 		var bumper := _solid(Vector3(0.6, 3.0, length + 4.0), Vector3(sx * (cfg.lane_width * 0.5 + 0.29), 1.5, mid_z - 2.0), 4, cfg.bumper_bounce)
@@ -205,6 +220,45 @@ func _build_lane() -> void:
 		_solid(Vector3(cfg.lane_width + 1.0, wh, 0.4), Vector3(0, wh * 0.5, cfg.lane_near_z + 1.5), 2)
 	# 警戒線
 	_box(Vector3(cfg.lane_width, 0.02, 0.14), Color(1.0, 0.25, 0.2), Vector3(0, 0.012, cfg.warn_line_z), Vector3.ZERO, true)
+
+
+## 木紋面，切成小格才烘得進燈籠光。遠近分兩塊，門口的紫光只算遠的那塊。
+func _build_lane_top() -> void:
+	var far := cfg.lane_far_z - 2.0
+	var length := cfg.lane_near_z - far
+	if _lane_shader == null:
+		_lane_shader = Shader.new()
+		_lane_shader.code = LANE_CODE
+	var mat := ShaderMaterial.new()
+	mat.shader = _lane_shader
+	mat.set_shader_parameter("wood", WOOD)
+	mat.set_shader_parameter("warm", WARM)
+	mat.set_shader_parameter("sheen", Color(1.0, 0.6, 0.2))
+	mat.set_shader_parameter("warm_max", WARM_MAX)
+	mat.set_shader_parameter("tiles", Vector2(2.0, length / cfg.lane_width))
+	const COLS := 8
+	for span: Vector2 in [Vector2(far, _split_z()), Vector2(_split_z(), cfg.lane_near_z)]:
+		var rows := ceili(span.y - span.x)
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for r in rows + 1:
+			for c in COLS + 1:
+				var u := float(c) / COLS
+				var pos := Vector3((u - 0.5) * cfg.lane_width, 0.001, lerpf(span.x, span.y, float(r) / rows))
+				st.set_normal(Vector3.UP)
+				st.set_uv(Vector2(u, (pos.z - far) / length))
+				st.set_color(Color(1, 1, 1, warm_at(pos, Vector3.UP, _lamps) / WARM_MAX))
+				st.add_vertex(pos)
+		for r in rows:
+			for c in COLS:
+				var i := r * (COLS + 1) + c
+				for k: int in [i, i + 1, i + COLS + 1, i + 1, i + COLS + 2, i + COLS + 1]:
+					st.add_index(k)
+		var mi := MeshInstance3D.new()
+		mi.mesh = st.commit()
+		mi.material_override = mat
+		mi.cast_shadow = OFF
+		add_child(mi)
 
 
 # ---------- 鳥居 ----------
@@ -247,8 +301,8 @@ func _build_sides() -> void:
 	var half := cfg.lane_width * 0.5
 	for sx: float in [-1.0, 1.0]:
 		# 石台比球道低一點
-		_box(Vector3(7.0, 0.6, length + 8.0), STONE_DARK, Vector3(sx * (half + 4.6), -0.5, mid_z - 2.0))
-		_box(Vector3(0.5, 0.25, length + 8.0), STONE, Vector3(sx * (half + 1.35), -0.1, mid_z - 2.0))
+		_box(Vector3(7.0, 0.6, length + 8.0), STONE_DARK, Vector3(sx * (half + 4.6), -0.5, mid_z - 2.0)).cast_shadow = OFF
+		_box(Vector3(0.5, 0.25, length + 8.0), STONE, Vector3(sx * (half + 1.35), -0.1, mid_z - 2.0)).cast_shadow = OFF
 		# 紅欄杆
 		for k in int(length / 2.4):
 			var pz := cfg.lane_near_z - 1.5 - k * 2.4
@@ -317,12 +371,7 @@ func _lantern(base: Vector3) -> void:
 	_decal(SAKURA, Color(1.0, 0.97, 0.85), 0.46, base + Vector3(0, 2.07, 0.33), Vector3.ZERO, true)
 	_cyl(0.78, 0.42, STONE_DARK, base + Vector3(0, 2.59, 0), Vector3(0, 45, 0), 0.12, 4)
 	_ball(0.1, STONE_DARK, base + Vector3(0, 2.86, 0))
-	var light := OmniLight3D.new()
-	light.light_color = GLOW
-	light.light_energy = 1.3
-	light.omni_range = 5.0
-	light.position = base + Vector3(0, 2.1, 0)
-	add_child(light)
+	_lamps.append(base + Vector3(0, 2.1, 0))
 
 
 func _tree(base: Vector3, s: float) -> void:
@@ -366,7 +415,7 @@ func _build_blossoms() -> void:
 		mm.set_instance_color(i, Color(0.95, 0.62, 0.78).lerp(Color(1.0, 0.86, 0.92), randf()))
 	var node := MultiMeshInstance3D.new()
 	node.multimesh = mm
-	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.cast_shadow = OFF
 	add_child(node)
 
 
@@ -398,4 +447,5 @@ func _build_petals() -> void:
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	qm.material = mat
 	p.mesh = qm
+	p.cast_shadow = OFF
 	add_child(p)

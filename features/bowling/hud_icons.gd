@@ -36,6 +36,21 @@ class Lantern extends Control:
 		draw_rect(Rect2(17, 68, 28, 9), cap)
 
 
+## 剩餘球數旁邊的保齡球。
+class BallIcon extends Control:
+	func _init() -> void:
+		custom_minimum_size = Vector2(110, 110)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _draw() -> void:
+		var c := size * 0.5
+		draw_circle(c, 52, Color(0.13, 0.08, 0.16))
+		draw_circle(c, 46, Color(0.86, 0.2, 0.22))
+		draw_circle(c + Vector2(-14, -16), 14, Color(1.0, 0.55, 0.5, 0.6))
+		for p: Vector2 in [Vector2(8, -20), Vector2(24, -8), Vector2(6, -1)]:
+			draw_circle(c + p, 6, Color(0.2, 0.05, 0.08))
+
+
 ## 暫停鍵中間的兩條直槓。
 class PauseBars extends Control:
 	func _init() -> void:

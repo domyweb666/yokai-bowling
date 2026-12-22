@@ -7,9 +7,17 @@ signal same_kind_hit(a: Yokai, b: Yokai)
 signal left_field(yokai: Yokai)
 signal crossed_line(yokai: Yokai)
 signal ball_hit(yokai: Yokai)
+signal armor_broken(yokai: Yokai)
+signal exploded(yokai: Yokai)
 
 enum State { STANDING, TUMBLING, DOWN, GETTING_UP, GONE, EMERGING }
 
+## 特殊瓶身：鐵瓶要先打裂、急行瓶走得快、爆瓶被打到會爆炸
+enum Trait { NONE, IRON, SWIFT, BOMB }
+
+const TRAIT_COLOR: Array[Color] = [
+	Color(0.97, 0.95, 0.93), Color(0.24, 0.26, 0.34), Color(0.95, 0.3, 0.32), Color(1.0, 0.66, 0.12),
+]
 const STAND_Y := 0.5
 const BODY_RADIUS := 0.28
 
@@ -17,11 +25,19 @@ var cfg: GameConfig
 var kind := 0
 var advance_speed := 0.8
 var state := State.STANDING
+var bottle := Trait.NONE
+## 左右搖擺：0 就是直直走
+var sway := 0.0
+var sway_phase := 0.0
 
 var _prev_speed := 0.0
 var _rest_timer := 0.0
 var _down_timer := 0.0
 var _tween: Tween
+var _body_mesh: MeshInstance3D
+var _grace := 0.0
+var _fuse := -1.0
+var _clock := 0.0
 
 
 func setup(config: GameConfig, yokai_kind: int, speed: float) -> void:
@@ -53,10 +69,10 @@ func setup(config: GameConfig, yokai_kind: int, speed: float) -> void:
 	head_shape.position.y = YokaiKinds.HEAD_Y
 	add_child(head_shape)
 
-	var body_mesh := MeshInstance3D.new()
-	body_mesh.mesh = PinMesh.get_mesh()
-	body_mesh.material_override = PinMesh.material(Color(0.97, 0.95, 0.93))
-	add_child(body_mesh)
+	_body_mesh = MeshInstance3D.new()
+	_body_mesh.mesh = PinMesh.get_mesh()
+	_body_mesh.material_override = PinMesh.material(TRAIT_COLOR[Trait.NONE])
+	add_child(_body_mesh)
 
 	# 頭部掛點：所有頭都接在這裡
 	var socket := Node3D.new()
@@ -66,6 +82,21 @@ func setup(config: GameConfig, yokai_kind: int, speed: float) -> void:
 	socket.add_child(YokaiKinds.make_head(kind))
 
 	body_entered.connect(_on_body_entered)
+
+
+func set_bottle(t: Trait) -> void:
+	bottle = t
+	_body_mesh.material_override = PinMesh.material(TRAIT_COLOR[t])
+	mass = cfg.yokai_mass * (6.0 if t == Trait.IRON else 1.0)
+	if t == Trait.SWIFT:
+		advance_speed *= cfg.swift_scale
+
+
+## 鐵瓶裂開，變回普通瓶身。
+func _break_armor() -> void:
+	set_bottle(Trait.NONE)
+	_grace = cfg.iron_grace
+	armor_broken.emit(self)
 
 
 func speed() -> float:
@@ -91,6 +122,7 @@ func emerge(from: Vector3, delay: float, sec: float) -> void:
 	collision_layer = 0
 	collision_mask = 0
 	position = from + Vector3.UP * STAND_Y
+	reset_physics_interpolation()
 	_tween = create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
 	_tween.tween_interval(delay)
 	_tween.tween_method(func(t: float) -> void: position = emerge_path(from, slot, t, STAND_Y), 0.0, 1.0, sec)
@@ -116,18 +148,29 @@ static func emerge_path(from: Vector3, slot: Vector3, t: float, stand_y: float) 
 func knock(impulse: Vector3) -> void:
 	if state == State.GONE or state == State.EMERGING:
 		return
+	if bottle == Trait.IRON:
+		_break_armor()
+		return
+	if _grace > 0.0:
+		return
 	if _tween:
 		_tween.kill()
 		_tween = null
 	freeze = false
 	state = State.TUMBLING
 	_rest_timer = 0.0
+	_light_fuse()
 	apply_central_impulse(impulse)
 	var flat := Vector3(impulse.x, 0.0, impulse.z)
 	if flat.length() > 0.01:
 		var axis := Vector3.UP.cross(flat.normalized())
 		apply_torque_impulse(axis * cfg.knock_spin * randf_range(0.6, 1.2))
 	_prev_speed = maxf(_prev_speed, impulse.length() / mass)
+
+
+func _light_fuse() -> void:
+	if bottle == Trait.BOMB and _fuse < 0.0:
+		_fuse = cfg.bomb_delay
 
 
 func vanish() -> void:
@@ -141,6 +184,13 @@ func vanish() -> void:
 func _physics_process(delta: float) -> void:
 	if state == State.GONE or state == State.EMERGING:
 		return
+	_grace = maxf(_grace - delta, 0.0)
+	_clock += delta * cfg.march_scale
+	if _fuse > 0.0:
+		_fuse -= delta
+		if _fuse <= 0.0:
+			set_bottle(Trait.NONE)
+			exploded.emit(self)
 	var v := linear_velocity.length()
 	match state:
 		State.STANDING:
@@ -148,6 +198,8 @@ func _physics_process(delta: float) -> void:
 				crossed_line.emit(self)
 				return
 		State.TUMBLING:
+			if cfg.fate_pull > 0.0:
+				_seek_kin()
 			if v < cfg.rest_speed:
 				_rest_timer += delta
 				if _rest_timer >= cfg.rest_time:
@@ -165,6 +217,25 @@ func _physics_process(delta: float) -> void:
 	_prev_speed = v
 
 
+## 緣符：飛在半空時被最近的同類吸過去。
+func _seek_kin() -> void:
+	if not is_flying():
+		return
+	var best := Vector3.ZERO
+	var near := cfg.fate_range
+	for n in get_tree().get_nodes_in_group("yokai"):
+		var y := n as Yokai
+		if y == self or y.kind != kind or y.state == State.EMERGING:
+			continue
+		var d := y.global_position - global_position
+		if d.length() < near:
+			near = d.length()
+			best = d
+	if best != Vector3.ZERO:
+		best.y = 0.0
+		apply_central_force(best.normalized() * cfg.fate_pull * mass)
+
+
 ## 站著的時候有沒有被球或飛過來的妖怪撞到。
 func _struck(s: PhysicsDirectBodyState3D) -> bool:
 	for i in s.get_contact_count():
@@ -180,16 +251,22 @@ func _struck(s: PhysicsDirectBodyState3D) -> bool:
 
 func _integrate_forces(s: PhysicsDirectBodyState3D) -> void:
 	if state == State.STANDING:
-		if _struck(s):
+		if _grace <= 0.0 and _struck(s):
+			if bottle == Trait.IRON:
+				for i in s.get_contact_count():
+					var other := s.get_contact_collider_object(i)
+					if other is Ball:
+						(other as Ball).block(global_position)
+				_break_armor()
+				_stand(s)
+				return
+			_light_fuse()
 			# 被撞到：不再管它，這一下飛多遠、怎麼轉，全照物理引擎算出來的結果
 			state = State.TUMBLING
 			_rest_timer = 0.0
 			_prev_speed = s.linear_velocity.length()
 			return
-		# 沒被撞：保持直立往前走
-		s.linear_velocity = Vector3(0.0, s.linear_velocity.y, advance_speed)
-		s.angular_velocity = Vector3.ZERO
-		s.transform = Transform3D(Basis.IDENTITY, s.transform.origin)
+		_stand(s)
 	elif state == State.TUMBLING or state == State.DOWN:
 		if s.linear_velocity.length() > cfg.max_linear_speed:
 			s.linear_velocity = s.linear_velocity.normalized() * cfg.max_linear_speed
@@ -197,12 +274,20 @@ func _integrate_forces(s: PhysicsDirectBodyState3D) -> void:
 			s.angular_velocity = s.angular_velocity.normalized() * cfg.max_angular_speed
 
 
+## 沒被撞：保持直立往前走，搖擺的隊伍再加上左右速度。
+func _stand(s: PhysicsDirectBodyState3D) -> void:
+	var side := cos(_clock * cfg.sway_speed + sway_phase) * sway * cfg.sway_speed * cfg.march_scale
+	s.linear_velocity = Vector3(side, s.linear_velocity.y, advance_speed * cfg.march_scale)
+	s.angular_velocity = Vector3.ZERO
+	s.transform = Transform3D(Basis.IDENTITY, s.transform.origin)
+
+
 func _get_up() -> void:
 	state = State.GETTING_UP
 	freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
 	freeze = true
 	var target := Vector3(global_position.x, STAND_Y, global_position.z)
-	_tween = create_tween().set_parallel(true)
+	_tween = create_tween().set_parallel(true).set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
 	_tween.tween_property(self, "global_position", target, cfg.getup_duration)
 	_tween.tween_property(self, "quaternion", Quaternion.IDENTITY, cfg.getup_duration)
 	_tween.chain().tween_callback(_finish_get_up)
@@ -222,8 +307,11 @@ func _on_body_entered(body: Node) -> void:
 	if state == State.GONE:
 		return
 	if body is Ball:
-		(body as Ball).notify_hit()
 		ball_hit.emit(self)
+		if bottle != Trait.IRON and _grace <= 0.0:
+			(body as Ball).touch(self)
+		else:
+			(body as Ball).notify_hit()
 	elif body is Yokai:
 		var other := body as Yokai
 		if other.is_gone() or other.kind != kind:

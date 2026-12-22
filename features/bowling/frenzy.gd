@@ -11,6 +11,8 @@ var cfg: GameConfig
 var gauge := 0.0
 var active := false
 var time_left := 0.0
+## 過場時停住倒數，才不會白白浪費
+var hold := false
 ## 這一局進過幾次百鬼夜行
 var times := 0
 
@@ -53,7 +55,7 @@ func stop() -> void:
 
 
 func _process(delta: float) -> void:
-	if not active:
+	if not active or hold:
 		return
 	time_left -= delta
 	if time_left <= 0.0:

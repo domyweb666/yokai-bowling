@@ -11,15 +11,36 @@ func setup(config: GameConfig) -> void:
 	cfg = config
 
 
-func request(a: Yokai, b: Yokai) -> void:
+## 球把兩隻同類串起來：在第二隻的位置封印爆開。
+func link(a: Yokai, b: Yokai) -> void:
+	request(a, b, true)
+
+
+func request(a: Yokai, b: Yokai, at_b := false) -> void:
 	if a.is_gone() or b.is_gone() or a.kind != b.kind:
 		return
-	var pos := (a.global_position + b.global_position) * 0.5
+	var pos := b.global_position if at_b else (a.global_position + b.global_position) * 0.5
 	var kind := a.kind
 	a.vanish()
 	b.vanish()
 	sealed.emit(pos, kind)
 	shockwave.call_deferred(pos, cfg.shock_radius, cfg.shock_impulse, cfg.shock_up)
+
+
+## 雷符：隨便挑一對場上的同類直接封印。沒有成對的就什麼都不做。
+func strike_pair() -> bool:
+	var seen := {}
+	var all := get_tree().get_nodes_in_group("yokai")
+	all.shuffle()
+	for n in all:
+		var y := n as Yokai
+		if y.is_gone() or y.state == Yokai.State.EMERGING:
+			continue
+		if seen.has(y.kind):
+			request(seen[y.kind], y)
+			return true
+		seen[y.kind] = y
+	return false
 
 
 ## 以 pos 為中心把半徑內的妖怪掀飛。封印和大將倒下都用這個。

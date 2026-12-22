@@ -99,6 +99,7 @@ func emerge(from: Vector3, delay: float, sec: float) -> void:
 		_visual.scale = Vector3.ONE * cfg.boss_scale * k
 		position = Yokai.emerge_path(from, slot, t, stand * k)
 	step.call(0.0)
+	reset_physics_interpolation()
 	var tw := create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
 	tw.tween_interval(delay)
 	tw.tween_method(step, 0.0, 1.0, sec)
@@ -127,7 +128,7 @@ func take_hit(amount := 1) -> void:
 	hp = maxi(hp - amount, 0)
 	_refresh_pips()
 	var s := cfg.boss_scale
-	var t := create_tween()
+	var t := create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
 	t.tween_property(_visual, "scale", Vector3.ONE * s * 1.12, 0.06)
 	t.tween_property(_visual, "scale", Vector3.ONE * s, 0.14)
 	damaged.emit(self)
@@ -144,7 +145,7 @@ func _die() -> void:
 	for pip in _pips:
 		pip.visible = false
 	defeated.emit(self)
-	var t := create_tween().set_parallel(true)
+	var t := create_tween().set_parallel(true).set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
 	t.tween_property(_visual, "rotation:x", deg_to_rad(88.0), 0.45).set_ease(Tween.EASE_IN)
 	t.tween_property(self, "position:y", Yokai.BODY_RADIUS * cfg.boss_scale, 0.45).set_ease(Tween.EASE_IN)
 	t.chain().tween_property(_visual, "scale", Vector3.ONE * 0.01, 0.35)
@@ -155,7 +156,7 @@ func _physics_process(delta: float) -> void:
 	if _gone or _emerging:
 		return
 	_clock += delta
-	global_position.z += speed * delta
+	global_position.z += speed * cfg.march_scale * delta
 	if global_position.z > cfg.warn_line_z:
 		_gone = true
 		remove_from_group("boss")

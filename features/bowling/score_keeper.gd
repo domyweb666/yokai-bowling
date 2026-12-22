@@ -26,6 +26,7 @@ var is_record := false
 var last_gain := 0
 
 var _chain_timer := 0.0
+var _mercy := 0.0
 
 
 func setup(config: GameConfig) -> void:
@@ -64,17 +65,25 @@ func on_boss_defeated() -> void:
 	changed.emit()
 
 
-func on_field_cleared() -> void:
+## 清空一關或過一夜的獎勵。
+func on_field_cleared(amount: int) -> void:
 	if is_over:
 		return
 	clear_count += 1
-	score += cfg.clear_score
+	score += amount
 	changed.emit()
 
 
-func on_crossed_line(amount := 1) -> void:
-	if is_over:
-		return
+func add_life() -> void:
+	lives = mini(lives + 1, cfg.lives)
+	changed.emit()
+
+
+## 回傳有沒有真的滅燈籠：剛滅過一盞的短時間內不再扣。
+func on_crossed_line(amount := 1) -> bool:
+	if is_over or _mercy > 0.0:
+		return false
+	_mercy = cfg.mercy_time
 	lives -= amount
 	if lives <= 0:
 		lives = 0
@@ -84,6 +93,7 @@ func on_crossed_line(amount := 1) -> void:
 		game_over.emit()
 	else:
 		changed.emit()
+	return true
 
 
 func save_best() -> void:
@@ -97,6 +107,7 @@ func save_best() -> void:
 
 
 func _process(delta: float) -> void:
+	_mercy = maxf(_mercy - delta, 0.0)
 	if _chain_timer > 0.0:
 		_chain_timer -= delta
 		if _chain_timer <= 0.0:

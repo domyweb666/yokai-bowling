@@ -12,16 +12,25 @@ var seals: SealSystem
 var score: ScoreKeeper
 var hud: Hud
 var frenzy: Frenzy
+var rounds: Rounds
+var charms: Charms
 
 var scene: ShrineScene
 var sfx: Sfx
 var fx: Fx
 
 var _wisps: FrenzyFx
+var _ice := 0.0
+var _slow_until := 0
+## 模擬工具會關掉，結果才能重現
+var slow_motion_on := true
 
 
 func _ready() -> void:
-	cfg = load(CONFIG_PATH) as GameConfig
+	Engine.time_scale = 1.0
+	# 用副本：符咒只改這一局的數值
+	cfg = (load(CONFIG_PATH) as GameConfig).duplicate() as GameConfig
+	charms = Charms.new(cfg)
 	Settings.load_file()
 	scene = ShrineScene.new()
 	add_child(scene)
@@ -34,6 +43,8 @@ func _ready() -> void:
 	fx = Fx.new()
 	fx.default_radius = cfg.shock_radius
 	add_child(fx)
+	# 先把特效畫過一遍，第一次撞擊才不會頓
+	fx.prewarm()
 
 	field = Node3D.new()
 	field.name = "Field"
@@ -60,19 +71,30 @@ func _ready() -> void:
 	frenzy.setup(cfg)
 	add_child(frenzy)
 
+	rounds = Rounds.new()
+	rounds.setup(cfg, spawner, frenzy)
+	add_child(rounds)
+	thrower.has_ball = rounds.can_throw
+
 	hud = Hud.new()
 	add_child(hud)
 	hud.bind_frenzy(frenzy)
 
 	spawner.yokai_spawned.connect(_on_yokai_spawned)
 	spawner.boss_spawned.connect(_on_boss_spawned)
-	spawner.wave_started.connect(_on_wave_started)
+	rounds.round_started.connect(_on_round_started)
+	rounds.balls_changed.connect(hud.set_balls)
+	rounds.rush_started.connect(_on_rush)
+	rounds.round_ended.connect(_on_round_ended)
+	rounds.ready_for_next.connect(_on_ready_for_next)
+	hud.charm_picked.connect(_on_charm_picked)
 	frenzy.started.connect(_on_frenzy_started)
 	frenzy.ended.connect(_on_frenzy_ended)
 	seals.sealed.connect(_on_sealed)
 	score.changed.connect(func() -> void: hud.refresh(score))
 	score.game_over.connect(_on_game_over)
 	thrower.ball_thrown.connect(_on_ball_thrown)
+	thrower.ball_spawned.connect(_on_ball_spawned)
 	thrower.aiming_changed.connect(hud.set_aiming)
 	hud.restart_requested.connect(_on_restart)
 	hud.pause_changed.connect(_on_pause_changed)
@@ -87,8 +109,16 @@ func _on_ball_bumped(b: Ball) -> void:
 	Settings.buzz(15, 0.4)
 
 
-func _on_ball_thrown(b: Ball) -> void:
+func _on_ball_spawned(b: Ball) -> void:
 	b.bumped.connect(_on_ball_bumped)
+	b.linked.connect(func(a: Yokai, y: Yokai) -> void:
+		if not a.is_gone() and not y.is_gone():
+			fx.seal(a.global_position, YokaiKinds.color_of(a.kind))
+		seals.link(a, y))
+
+
+func _on_ball_thrown(_b: Ball) -> void:
+	rounds.on_throw()
 	hud.on_throw()
 	sfx.play("throw", randf_range(0.92, 1.08), -4.0)
 
@@ -116,10 +146,98 @@ func _on_yokai_spawned(y: Yokai) -> void:
 	y.same_kind_hit.connect(seals.request)
 	y.left_field.connect(_on_left_field)
 	y.crossed_line.connect(_on_crossed_line)
+	y.armor_broken.connect(_on_armor_broken)
+	y.exploded.connect(_on_bomb)
 
 
-func _on_wave_started(wave: int) -> void:
-	hud.set_wave(wave)
+func _process(delta: float) -> void:
+	if _ice > 0.0:
+		_ice -= delta
+	cfg.march_scale = 0.0 if _ice > 0.0 else 1.0
+	frenzy.hold = rounds.active and rounds.state != Rounds.State.PLAY
+	if Engine.time_scale < 1.0 and Time.get_ticks_msec() >= _slow_until:
+		Engine.time_scale = 1.0
+
+
+func _exit_tree() -> void:
+	Engine.time_scale = 1.0
+
+
+## 精彩的瞬間放慢一下。
+func _slow_motion(ms: int) -> void:
+	if not slow_motion_on:
+		return
+	Engine.time_scale = 0.35
+	_slow_until = Time.get_ticks_msec() + ms
+
+
+func _on_armor_broken(y: Yokai) -> void:
+	sfx.play("boss_hit", 1.4, -4.0)
+	fx.ring(y.global_position, Color(0.7, 0.75, 0.9), 0.9)
+	fx.text(y.global_position + Vector3.UP * 1.5, "裂開了", Color(0.85, 0.9, 1.0))
+
+
+func _on_bomb(y: Yokai) -> void:
+	var pos := y.global_position
+	fx.ring(pos, Color(1.0, 0.6, 0.15), cfg.bomb_radius)
+	sfx.play("boss_down", 1.5, -4.0)
+	scene.shake(0.5)
+	Settings.buzz(50, 0.8)
+	seals.shockwave(pos, cfg.bomb_radius, cfg.bomb_impulse, cfg.bomb_up)
+
+
+func _on_rush() -> void:
+	hud.flash("沒球了！衝過來了", Color(1.0, 0.4, 0.35))
+	sfx.play("boss_appear", 1.2)
+
+
+func _on_round_ended(thrown: int, left: int, clean: bool) -> void:
+	thrower.cancel()
+	if score.is_over or not clean:
+		return
+	var gain := cfg.clear_score + left * cfg.ball_left_score
+	var title := "過關"
+	if thrown == 1:
+		gain += cfg.strike_score
+		title = "全倒！"
+	elif thrown == 2:
+		gain += cfg.spare_score
+		title = "補中！"
+	if thrown <= 2:
+		scene.shake(0.8)
+		sfx.play("frenzy", 1.3)
+	if rounds.is_night_end():
+		gain += cfg.night_score
+		title = "天亮了！"
+		score.add_life()
+	score.on_field_cleared(gain)
+	hud.flash("%s\n+%s" % [title, Hud.comma(gain)], Color(1.0, 0.85, 0.35))
+
+
+func _on_ready_for_next(clean: bool) -> void:
+	if score.is_over:
+		return
+	# 沒過關也給挑，只是少一張，免得一輸就翻不了身
+	var cards := charms.draw(score.lives < cfg.lives).slice(0, 3 if clean else 2)
+	if cards.is_empty():
+		rounds.start_next()
+	else:
+		hud.show_charms(cards, charms)
+
+
+func _on_charm_picked(id: String) -> void:
+	charms.take(id)
+	if id == "lamp":
+		score.add_life()
+	thrower.refresh_ball()
+	fx.default_radius = cfg.shock_radius
+	sfx.play("seal", 1.3)
+	rounds.start_next()
+
+
+func _on_round_started(wave: int) -> void:
+	hud.set_round(rounds.night(), rounds.round_in_night(), cfg.rounds_per_night)
+	thrower.clones_left = cfg.clone_throws
 	scene.gate.flare()
 	if spawner.is_boss_wave(wave):
 		hud.flash("大將來襲", Color(1.0, 0.45, 0.4))
@@ -159,7 +277,8 @@ func _on_boss_defeated(b: Boss) -> void:
 func _on_boss_crossed(b: Boss) -> void:
 	var pos := b.global_position
 	b.queue_free()
-	score.on_crossed_line(cfg.boss_line_damage)
+	if not _lose_lamp(cfg.boss_line_damage):
+		return
 	sfx.play("life_lost", 0.8)
 	scene.shake(0.8)
 	Settings.buzz(90, 0.9)
@@ -199,9 +318,20 @@ func _on_sealed(pos: Vector3, kind: int) -> void:
 	# 連鎖越高震得越大
 	scene.shake(minf(0.2 + 0.06 * score.chain, 0.7))
 	Settings.buzz(25, minf(0.4 + 0.1 * score.chain, 1.0))
-	if spawner.active and spawner.is_field_empty():
-		score.on_field_cleared()
-		hud.flash("全部封印 +%d" % cfg.clear_score, Color(1.0, 0.85, 0.35))
+	if score.chain >= 3:
+		_slow_motion(220)
+	if score.chain >= cfg.chain_refund and rounds.refund():
+		fx.text(pos + Vector3.UP * 2.2, "撿回一球", Color(0.6, 1.0, 0.7))
+	if cfg.ice_time > 0.0:
+		_ice = cfg.ice_time
+	# 劈雷自己也會讓連鎖往上加，所以隔一幀再劈，不會一口氣遞迴下去
+	if cfg.thunder_chain > 0 and score.chain % cfg.thunder_chain == 0:
+		_thunder.call_deferred()
+
+
+func _thunder() -> void:
+	if seals.strike_pair():
+		sfx.play("boss_hit", 1.6)
 
 
 func _on_left_field(y: Yokai) -> void:
@@ -214,10 +344,21 @@ func _on_left_field(y: Yokai) -> void:
 	fx.text(pos, "+%d" % cfg.ringout_score, Color(0.8, 0.9, 1.0))
 
 
+## 有妖怪過線。回傳有沒有真的滅燈籠。
+func _lose_lamp(amount: int) -> bool:
+	if rounds.state == Rounds.State.RUSH:
+		if rounds.rush_paid:
+			return false
+		rounds.rush_paid = true
+		amount = 1
+	return score.on_crossed_line(amount)
+
+
 func _on_crossed_line(y: Yokai) -> void:
 	var pos := y.global_position
 	y.vanish()
-	score.on_crossed_line()
+	if not _lose_lamp(1):
+		return
 	sfx.play("life_lost")
 	scene.shake(0.8)
 	Settings.buzz(90, 0.9)
@@ -226,9 +367,10 @@ func _on_crossed_line(y: Yokai) -> void:
 
 func _on_game_over() -> void:
 	thrower.enabled = false
-	spawner.active = false
+	thrower.cancel()
+	rounds.active = false
 	frenzy.stop()
 	sfx.play("game_over")
 	sfx.fade_music(-26.0)
-	hud.show_game_over(score)
+	hud.show_game_over(score, rounds.night(), rounds.round_in_night())
 

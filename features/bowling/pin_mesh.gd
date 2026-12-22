@@ -19,6 +19,7 @@ const PROFILE: Array[Vector2] = [
 const SEGMENTS := 12
 
 static var _mesh: ArrayMesh
+static var _mats := {}
 
 
 static func get_mesh() -> ArrayMesh:
@@ -44,8 +45,12 @@ static func get_mesh() -> ArrayMesh:
 	return _mesh
 
 
+## 同色共用一份。要改單獨一隻的顏色，先 duplicate() 再改。
 static func material(color: Color) -> StandardMaterial3D:
+	if _mats.has(color):
+		return _mats[color]
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = color
 	mat.roughness = 0.45
+	_mats[color] = mat
 	return mat

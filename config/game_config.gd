@@ -30,21 +30,35 @@ extends Resource
 @export var ball_speed := 17.0
 @export var ball_start_z := 3.2
 ## 投球冷卻（秒）
-@export var throw_cooldown := 1.0
-## 手指拖過半個螢幕寬時的瞄準角度（度）
-@export var aim_max_degrees := 13.0
-## 出手後左右拐彎的加速度
-@export var steer_accel := 9.0
-## 出手後最多能拐彎幾秒
-@export var steer_time := 2.5
+@export var throw_cooldown := 0.7
 @export var ball_lifetime := 6.0
+
+@export_group("滑動發射")
+## 出手角度上限（度）
+@export var aim_max_degrees := 30.0
+## 球的起點最多離中線多遠
+@export var start_x_max := 1.8
+## 滑得最慢和最快時的球速
+@export var throw_speed_min := 14.0
+@export var throw_speed_max := 23.0
+## 多慢算最慢、多快算最快（每秒滑過幾個畫面高）
+@export var flick_slow := 0.4
+@export var flick_fast := 2.4
+## 至少要往上滑多少才算投球（畫面高的比例）
+@export var swipe_min := 0.04
+## 手指的線最遠算到球道前方幾公尺
+@export var swipe_far := 34.0
+## 彎度上限
+@export var curve_max := 0.03
 
 @export_group("妖怪")
 @export var yokai_mass := 1.5
 @export var advance_speed := 1.5
 ## 每過一波加多少。這是最主要的難度旋鈕（用 tools/sim.sh 量過）
-@export var advance_speed_step := 0.35
+@export var advance_speed_step := 0.5
 @export var advance_speed_max := 12.0
+## 冰符生效時是 0，平常是 1。遊戲中由 Main 改
+var march_scale := 1.0
 ## 球撞妖怪、妖怪互撞都由物理引擎依質量、速度、角度計算，這裡只調材質
 ## 彈性：越高撞了彈得越遠
 @export var yokai_bounce := 0.3
@@ -61,7 +75,25 @@ extends Resource
 @export var getup_delay := 2.5
 @export var getup_duration := 0.35
 
+@export_group("特殊瓶身")
+## 從第幾關開始出現、每隻妖怪變成特殊瓶身的機率（每關再加一點）
+@export var trait_from_round := 3
+@export var trait_chance := 0.12
+@export var trait_chance_step := 0.02
+@export var trait_chance_max := 0.4
+## 急行瓶走多快（倍）
+@export var swift_scale := 1.6
+## 鐵瓶裂開後多久內不會再被打倒（秒）
+@export var iron_grace := 0.45
+## 爆瓶被打到之後幾秒爆炸、炸多大
+@export var bomb_delay := 0.3
+@export var bomb_radius := 2.6
+@export var bomb_impulse := 6.0
+@export var bomb_up := 3.5
+
 @export_group("封印與連鎖")
+## 同一球先後碰到兩隻同類也會封印（用球把牠們串起來）。關掉就只剩同類互撞
+@export var link_enabled := true
 ## 被打飛的妖怪速度要高於這個值，碰到同類才會封印
 @export var seal_min_speed := 1.2
 @export var shock_radius := 1.9
@@ -76,10 +108,18 @@ extends Resource
 @export var boss_score := 1000
 ## 把場上妖怪清光的獎勵
 @export var clear_score := 500
+## 一球清空（全倒）、兩球清空（補中）、每顆沒用到的球
+@export var strike_score := 2000
+@export var spare_score := 800
+@export var ball_left_score := 150
+## 撐過一夜
+@export var night_score := 5000
 @export var lives := 3
+## 滅一盞燈籠之後，幾秒內再有妖怪過線不扣
+@export var mercy_time := 1.2
 
 @export_group("百鬼夜行")
-@export var frenzy_max := 300.0
+@export var frenzy_max := 260.0
 ## 每次封印加多少妖力
 @export var frenzy_gain := 5.0
 ## 連鎖每多一層，額外再加多少
@@ -116,16 +156,48 @@ extends Resource
 @export var cols := 4
 @export var col_spacing := 1.1
 @export var row_spacing := 1.4
-@export var start_rows := 2
-@export var max_rows := 4
-@export var waves_per_new_row := 4
-@export var start_kinds := 3
-@export var waves_per_new_kind := 2
+@export var start_kinds := 2
+@export var waves_per_new_kind := 1
 ## 這一格跟左邊或前面那隻同類的機率
 @export var same_neighbor_chance := 0.45
-@export var wave_interval := 10.0
-@export var wave_interval_step := 0.3
-@export var wave_interval_min := 6.0
-## 場上清空後，下一波最多再等幾秒
-@export var empty_field_delay := 1.2
+## 每過一關少多少，後面同類會被隔得更開
+@export var same_neighbor_step := 0.04
 @export var first_wave_delay := 0.8
+## 第幾關開始整隊左右搖擺、搖多寬、多快
+@export var sway_from_round := 4
+@export var sway_width := 0.35
+@export var sway_speed := 1.6
+
+@export_group("關卡與球數")
+@export var rounds_per_night := 10
+## 每關的球數 = 妖怪對數 × balls_per_pair（進位）+ balls_base
+@export var balls_per_pair := 0.5
+@export var balls_base := 5
+## 每過一夜少給幾顆，最少留幾顆
+@export var balls_less_per_night := 3
+@export var balls_min := 3
+## 大將關多給幾顆
+@export var boss_extra_balls := 3
+## 連鎖每到這個數字的倍數就撿回一顆球
+@export var chain_refund := 4
+## 每關最多撿回幾顆
+@export var refund_max := 1
+## 最後一球停下來後幾秒，剩下的妖怪衝過來
+@export var rush_delay := 0.7
+@export var rush_speed := 13.0
+@export var round_end_delay := 1.5
+
+@export_group("符咒（局內累加，這裡是起始值）")
+@export var extra_balls := 0
+@export var ball_scale := 1.0
+## 連鎖到幾的倍數會劈雷，0 就是沒有
+@export var thunder_chain := 0
+## 每關前幾球帶分身
+@export var clone_throws := 0
+## 被打飛的妖怪往同類飛的加速度
+@export var fate_pull := 0.0
+@export var fate_range := 4.0
+## 球撞護欄後加速幾成
+@export var bank_boost := 0.0
+## 每次封印讓妖怪停幾秒
+@export var ice_time := 0.0
