@@ -14,7 +14,7 @@ config/name="百鬼保齡球"
 config/icon="res://features/bowling/app_icon.png"
 boot_splash/bg_color=Color(0.2, 0.09, 0.36, 1)
 boot_splash/show_image=false
-run/main_scene="res://features/bowling/main.tscn"
+run/main_scene="res://features/snowball/snowball.tscn"
 config/features=PackedStringArray("4.7", "Mobile")
 
 [display]
