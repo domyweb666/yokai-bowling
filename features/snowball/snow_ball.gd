@@ -44,6 +44,21 @@ func setup(config: SnowConfig) -> void:
 	_refresh()
 
 
+## 換上收服的球：染成妖怪的顏色，頂著牠的頭。
+func dress(ball_kind: int) -> void:
+	_core.free()
+	_core = Ball.make_visual(1.0)
+	if ball_kind != SnowBalls.PLAIN:
+		var shell := _core.get_child(0) as MeshInstance3D
+		(shell.material_override as StandardMaterial3D).albedo_color = Color.WHITE.lerp(YokaiKinds.color_of(ball_kind) * 1.6, 0.75)
+		var head := YokaiKinds.make_head(ball_kind)
+		head.scale = Vector3.ONE * 1.25
+		head.position = Vector3(0, 0.95, 0.45)
+		_core.add_child(head)
+	_spin.add_child(_core)
+	_dirty = true
+
+
 func _make_multi(mesh: Mesh, mat: Material) -> MultiMesh:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D

@@ -67,6 +67,10 @@ static func _ring_shape() -> TorusMesh:
 	return _ring_mesh
 
 
+func freeze() -> void:
+	_patrol = 0.0
+
+
 func set_edible(on: bool) -> void:
 	if on == edible:
 		return

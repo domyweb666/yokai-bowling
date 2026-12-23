@@ -62,6 +62,7 @@ var gate: ShrineGate
 var cam: Camera3D
 var sky: ShrineScene
 var _shake := 0.0
+var _lean := 0.0
 
 
 func setup(config: SnowConfig) -> void:
@@ -99,7 +100,7 @@ func setup(config: SnowConfig) -> void:
 	gate.position = Vector3(0, 0, -cfg.length - 30.0)
 
 	cam = Camera3D.new()
-	cam.fov = 58.0
+	cam.fov = cfg.fov_slow
 	cam.far = 420.0
 	add_child(cam)
 	cam.current = true
@@ -116,9 +117,18 @@ func cam_goal(ball: Vector3, r: float) -> Array[Vector3]:
 	return [from, to]
 
 
+## 速度感：越快視野越開，往旁邊滑時鏡頭跟著斜一點。
+func feel(delta: float, speed: float, side_speed: float, charge: bool) -> void:
+	var fast := clampf(inverse_lerp(cfg.speed_min, cfg.speed_max, speed), 0.0, 1.0)
+	var fov := cfg.fov_charge if charge else lerpf(cfg.fov_slow, cfg.fov_fast, fast)
+	cam.fov = lerpf(cam.fov, fov, 1.0 - exp(-4.0 * delta))
+	_lean = lerpf(_lean, clampf(side_speed / 18.0, -1.0, 1.0) * cfg.lean_max, 1.0 - exp(-7.0 * delta))
+
+
 func follow(ball: Vector3, r: float) -> void:
 	var g := cam_goal(ball, r)
 	cam.look_at_from_position(g[0], g[1])
+	cam.rotate_object_local(Vector3.FORWARD, _lean)
 	sky.position.z = cam.position.z
 
 
